@@ -78,9 +78,18 @@ There are two scripts. They are the same script with one setting changed:
   - Package bodies, other heads, hair, hats and glasses get a copy of their real mesh, pushed away
     from the sun, so only the side facing away from it darkens.
   - Parts under layered clothing (a jacket over the torso and upper arms, pants over the legs,
-    shoes) reach out further (`LayeredClothingThickness`), past the clothing.
-  - Inside a shadow, the whole part darkens. Shadows that fall on blocks and the classic head are
-    drawn exactly, for the three nearest players.
+    shoes) reach out further (`LayeredClothingThickness`), past the clothing. Shadows landing on
+    them are drawn out past the clothing too, so the jacket doesn't hide them.
+  - Shadows landing on a player are drawn exactly, for the three nearest players: a roof's edge
+    or another player's shadow cuts right across them, so it doesn't stop at the neck or at a limb.
+    Blocks and the classic head take them on their own faces. Any other head shape (MeshPart heads,
+    package heads on R6, dynamic heads) and package limbs take them on a shell fitted round the
+    mesh's traced outline: the solid made by the flat planes that just touch the outline from 74
+    directions for a head (26 for a limb). It holds the whole mesh, so a shadow drawn on it never
+    hides inside the head, and it hugs a round head within a few hundredths of a stud. A part that
+    is wholly inside a shadow is darkened by one copy a hair bigger than it instead, which is much
+    cheaper on phones.
+  - A MeshPart head whose mesh is really a box (a box-shaped head) is a box, not a rounded blob.
   - Dynamic heads keep their face bones in that copy, so it follows the face.
   - A character that is entirely in shade (indoors, under a roof) is darkened by one Highlight on
     the real avatar instead, so face, hair, hands and glasses all darken exactly. Only the nearest
@@ -139,10 +148,14 @@ There are two scripts. They are the same script with one setting changed:
     a grid of its own for them.
   - If a part's shadow fails to build (something unusual about it), it's tried again a few seconds
     later instead of being skipped for good.
-  - Loading is fast: until the first load is complete, the script uses up to 9 ms a frame
-    (`LoadingBudget`; 6 ms on phones, `MobileLoadingBudget`), as long as the game keeps running
-    above about 36 fps. After that it goes back to a small budget (`FrameBudget`, 4.2 ms;
+  - Loading is fast: until the first load is complete, the script starts at 9 ms a frame
+    (`LoadingBudget`; 6 ms on phones, `MobileLoadingBudget`) and grows that while the game keeps
+    running smoothly (above 50 fps), up to twice as much. It drops back at once when frames slow
+    down, and below 30 fps only the normal small budget is used. So a fast device loads as fast as
+    it can without stuttering. After that it goes back to a small budget (`FrameBudget`, 4.2 ms;
     `MobileFrameBudget`, 2.5 ms on phones), so walking into new areas of a big map doesn't stutter.
+  - Shadow pieces in parts mode are made by cloning one ready-made piece (one call instead of a
+    dozen property changes each) and are moved into place all at once with `BulkMoveTo`.
   - Each shadow only looks at the parts actually in its way. Seen along the sunlight, a part can
     only shadow what lies right behind its own outline, so still parts are filed in a grid by where
     they are seen from the sun, and a shadow looks up a few grid cells. (It used to ask Roblox for
@@ -229,7 +242,7 @@ All settings are in the `CONFIG` table at the top of the script.
 | `Backend` | `"Auto"` | `"EditableMesh"`, `"Parts"`, or automatic. |
 | `FrameBudget` | `4.2` | Milliseconds of shadow work per frame. |
 | `MobileFrameBudget` | `2.5` | The same on phones and tablets. |
-| `LoadingBudget` | `9` | Milliseconds of work per frame until the first load is complete (above about 36 fps). |
+| `LoadingBudget` | `9` | Milliseconds of work per frame until the first load is complete; grows up to twice this while the game runs above 50 fps (the normal budget below 30 fps). |
 | `MobileLoadingBudget` | `6` | The same on phones and tablets. |
 | `IgnoreAttribute` | `"NoStencilShadow"` | Set this attribute to `true` on a part or model to leave it out. |
 | `ShowDiagnostics` | `false` | A small box in the corner says what the script sees (to screenshot when something looks wrong). |
@@ -329,9 +342,10 @@ What that means inside a building:
     tight shirt shows it floating a hair off the cloth up close.
   - A pushed copy pokes out past the outline of a head or mesh a little on its dark side
     (about 0.05 studs up close).
-  - Package bodies, hair and hats: in the light, they either darken as a whole or only on their
-    dark side; a shadow edge can't cut across them. (Blocks and the classic head take exact
-    shadows, for the three nearest players.)
+  - Shadows landing on a mesh head or package limb sit on its shell, a few hundredths of a stud
+    off the mesh (more over a face's dips, like the eyes). A limb whose mesh can't be traced at all
+    (its rounded stand-in) still darkens as a whole or only on its dark side. Hair and hats take
+    no shadows of their own.
   - Hair and hats don't cast shadows on their own character.
   - Dynamic heads: Roblox's skinning wasn't available to test here. If a dynamic head's copy
     still doesn't draw, the whole-character Highlight still covers it in shade.
@@ -351,7 +365,7 @@ What that means inside a building:
 The script was run unmodified in a simulated Roblox runtime: a Luau interpreter plus mocked engine
 APIs whose property and method checks follow Roblox's API dump.
 
-The 91 scenarios compare the shadow triangles it draws against independently computed projections.
+The 95 scenarios compare the shadow triangles it draws against independently computed projections.
 They cover:
 
 - Every shape, clipping, parts sunk into the floor, shadows falling 450 studs.
@@ -361,7 +375,11 @@ They cover:
   avatars darkening in shadow. Dark sides: block copies reaching out of exactly the sides facing
   away from the sun, the head's copy turned to a facet edge with the face going dark together with
   the chest, no flat pieces on dark sides, and a full avatar with spiky hair, sunglasses and a
-  layered jacket (parts under the jacket reach past it, the jacket casts no blob).
+  layered jacket (parts under the jacket reach past it, the jacket casts no blob). A roof's
+  shadow edge crossing a MeshPart head, a package head on R6 and a dynamic head (it lands on the
+  lit side, only inside the roof's shadow, and close to the head), a head wholly in shadow
+  getting one bigger copy instead, a box-shaped MeshPart head, and shadows on a jacket drawn out
+  past it.
 - The exact silhouette (every body point's shadow lands at the same spot on the canvas and in the
   camera image), its fallbacks, and a floor made of two parts.
 - Hair not blacking out its own head, hair getting its own shading, dynamic heads keeping their

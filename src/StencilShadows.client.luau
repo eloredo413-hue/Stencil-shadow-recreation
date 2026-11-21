@@ -133,9 +133,10 @@ local CONFIG = {
 	-- Performance -------------------------------------------------------------------------------
 	FrameBudget = 4.2,                    -- milliseconds of work per frame
 	MobileFrameBudget = 2.5,              -- the same on phones and tablets (they have less to spare)
-	LoadingBudget = 9,                    -- milliseconds per frame until the first load is complete
+	LoadingBudget = 9,                    -- milliseconds per frame until the first load is complete (up
+	                                      -- to twice this while the game runs smoothly)
 	MobileLoadingBudget = 6,              -- the same on phones (both only while the game runs above
-	                                      -- about 36 fps; slower frames get the normal budget)
+	                                      -- about 30 fps; slower frames get the normal budget)
 	RegisterPerFrame = 4000,              -- instances scanned per frame at startup (also time-limited)
 	PollPerFrame = 250,                   -- resting unanchored parts checked for movement per frame
 
@@ -697,13 +698,20 @@ do
 		end
 		local cache = face.grown
 		if not cache then
-			cache = {}
+			cache = {n = 0}
 			face.grown = cache
 		end
 		local g = cache[lift]
 		if g then
 			return g
 		end
+		-- (lifts are rounded to a few steps, but a face shared by many parts at many distances
+		-- could still collect them: the cache is emptied now and then so it never grows for good)
+		if cache.n >= 12 then
+			table.clear(cache)
+			cache.n = 0
+		end
+		cache.n += 1
 		local ks = face.ks
 		local lines, nLines = face.lines, face.nLines
 		local el = tcreate(nLines * 3)
@@ -1554,6 +1562,118 @@ do
 			return {kind = "mesh", points = pts, shade = false, radius = (mul:Abs() * 0.5).Magnitude + add.Magnitude}
 		end)
 	end
+
+	-- Directions for receiving shells (below): the 6 sides, 12 edges and 8 corners of a cube (a
+	-- limb), and for heads 48 more spread evenly round a sphere.
+	local CUBE_DIRS, HEAD_DIRS = {}, {}
+	for x = -1, 1 do
+		for y = -1, 1 do
+			for z = -1, 1 do
+				if x ~= 0 or y ~= 0 or z ~= 0 then
+					CUBE_DIRS[#CUBE_DIRS + 1] = V3(x, y, z).Unit
+					HEAD_DIRS[#HEAD_DIRS + 1] = V3(x, y, z).Unit
+				end
+			end
+		end
+	end
+	do
+		local golden = pi * (3 - sqrt(5))
+		for i = 0, 47 do
+			local y = 1 - (i + 0.5) * 2 / 48
+			local r = sqrt(1 - y * y)
+			HEAD_DIRS[#HEAD_DIRS + 1] = V3(cos(golden * i) * r, y, sin(golden * i) * r)
+		end
+	end
+
+	-- The part of a flat convex outline (points in 3D) on the inner side of a plane (n . p <= h).
+	local function clipToPlane(poly, n, h)
+		local out = {}
+		local count = #poly
+		for i = 1, count do
+			local a, b = poly[i], poly[i % count + 1]
+			local da, db = a:Dot(n) - h, b:Dot(n) - h
+			if da <= 0 then
+				out[#out + 1] = a
+			end
+			if (da < 0 and db > 0) or (da > 0 and db < 0) then
+				out[#out + 1] = a + (b - a) * (da / (da - db))
+			end
+		end
+		return out
+	end
+
+	-- A shape known only by points on its outside (an avatar's head or package limb, traced from a
+	-- copy of its mesh) gets faces to take shadows on: the solid cut out by the flat planes that
+	-- just touch the points from many directions. It holds the whole mesh, so a shadow drawn on
+	-- it is never hidden inside the head, and with 74 directions it hugs a round head within a few
+	-- hundredths of a stud: any head shape takes the shadows that cross it (a roof's edge, another
+	-- player), instead of being lit or dark all at once. pad: extra room for a traced outline
+	-- that may miss the very tip of a curve.
+	function Shapes.shell(id, points, mul, add, head, pad)
+		local dirs = head and HEAD_DIRS or CUBE_DIRS
+		return cached(string.format("L%s|%s|%s|%d|%.3f", id, vkey(mul), vkey(add), #dirs, pad), nil, function()
+			local pts = tcreate(#points)
+			local radius = 0
+			for i = 1, #points do
+				local q = points[i] * mul + add
+				pts[i] = q
+				radius = max(radius, q.Magnitude)
+			end
+			local shape = {kind = "mesh", points = pts, shade = false, radius = radius}
+			if #pts < 4 then
+				return shape
+			end
+			local hs = tcreate(#dirs)
+			for d = 1, #dirs do
+				local n, best = dirs[d], -huge
+				for i = 1, #pts do
+					local v = pts[i]:Dot(n)
+					if v > best then
+						best = v
+					end
+				end
+				hs[d] = best + pad
+			end
+			local big = radius * 4 + 1
+			local faces = {}
+			for d = 1, #dirs do
+				local n = dirs[d]
+				local u = (abs(n.Y) < 0.9 and YAXIS or XAXIS):Cross(n).Unit
+				local v = n:Cross(u)
+				local c = n * hs[d]
+				local poly = {c + (u + v) * big, c + (v - u) * big, c - (u + v) * big, c + (u - v) * big}
+				for e = 1, #dirs do
+					if e ~= d then
+						poly = clipToPlane(poly, dirs[e], hs[e])
+						if #poly < 3 then
+							break
+						end
+					end
+				end
+				if #poly >= 3 then
+					-- (drop corners that came out on top of each other)
+					local kept = {}
+					for i = 1, #poly do
+						local q = poly[i]
+						if #kept == 0 or (q - kept[#kept]).Magnitude > 1e-5 then
+							kept[#kept + 1] = q
+						end
+					end
+					if #kept >= 3 and (kept[1] - kept[#kept]).Magnitude <= 1e-5 then
+						kept[#kept] = nil
+					end
+					local f = #kept >= 3 and makeFace(n, kept) or nil
+					if f then
+						faces[#faces + 1] = f
+					end
+				end
+			end
+			growFaces(faces)
+			shape.faces = faces
+			shape.shell = true
+			return shape
+		end)
+	end
 end
 
 ----------------------------------------------------------------------------------------------------
@@ -2040,6 +2160,7 @@ do
 		local name = part.Name
 		local field = DESC_FIELD[name]
 		local bodyPart = field ~= nil and not state.accessory
+		local head = name == "Head" and not state.accessory
 		state.polyReceive = nil
 		local content = part.MeshContent
 		local uri = content and content.Uri
@@ -2063,10 +2184,22 @@ do
 		end
 		-- body parts, hair and hats: dark sides and shade from copies of their real mesh
 		state.shadeKind = "mesh"
+		-- the head and body (not hats or hair) take the shadows crossing them on a shell round
+		-- their real outline, whatever their shape (see Shapes.shell)
+		local function outline(id, pts, pad)
+			if (head or bodyPart) and CONFIG.ShadowsOnAvatars then
+				state.polyReceive = true
+				return Shapes.shell(id, pts, size, ZERO, head, pad * max(size.X, size.Y, size.Z))
+			end
+			return Shapes.fromPoints(id, pts, size, ZERO, false)
+		end
 		-- 1. the real mesh, when the game lets meshes be read
 		local entry = MeshData.allowed and MeshData.get(content) or nil
 		if entry then
 			if entry.status == "ready" then
+				if head or bodyPart then
+					return outline("m" .. entry.id, entry.hull, 0.002)
+				end
 				return Shapes.fromMeshHull(entry, size, ZERO)
 			end
 			waitForMesh(entry, state) -- redrawn when it arrives
@@ -2075,9 +2208,10 @@ do
 		local probe = MeshProbe.get(content, state)
 		if probe and probe.status == "ready" then
 			if not probe.boxy then
-				return Shapes.fromPoints("h" .. probe.key, probe.pts, size, ZERO, false)
-			elseif bodyPart and not fromPackage then
-				return blockyPart() -- its mesh really is a box: the default blocky body
+				return outline("h" .. probe.key, probe.pts, 0.012)
+			elseif (bodyPart and not fromPackage) or head then
+				-- its mesh really is a box: the default blocky body, or a box-shaped head
+				return blockyPart()
 			end
 			-- (a package limb that traced as a plain box: its real shape couldn't be read - it
 			-- gets the rounded stand-in below, not a blocky outline)
@@ -2089,7 +2223,7 @@ do
 			local key = rayKey(part, content)
 			local pts, busy = RaySample.get(part, key)
 			if pts and not pts.boxy then
-				return Shapes.fromPoints(key or ("i" .. state.id), pts, size, ZERO, false)
+				return outline(key or ("i" .. state.id), pts, 0.02)
 			elseif busy then
 				return nil, true
 			end
@@ -2131,7 +2265,13 @@ do
 			local okContent, content = pcall(Content.fromUri, "rbxassetid://" .. tostring(meshId))
 			local probe = okContent and MeshProbe.get(content, state) or nil
 			if probe and probe.status == "ready" and not probe.boxy then
-				return Shapes.fromPoints("h" .. probe.key, probe.pts, probe.size, ZERO, false)
+				local sz = probe.size
+				if CONFIG.ShadowsOnAvatars then
+					-- (shadows crossing the limb land on a shell round its mesh)
+					state.polyReceive = true
+					return Shapes.shell("h" .. probe.key, probe.pts, sz, ZERO, false, 0.012 * max(sz.X, sz.Y, sz.Z))
+				end
+				return Shapes.fromPoints("h" .. probe.key, probe.pts, sz, ZERO, false)
 			end
 			return Shapes.roundedBlock(size, BODY_ROUNDING[name] or 0.35)
 		end
@@ -2202,7 +2342,14 @@ do
 					state.shadeKind = "part"
 					local probe = MeshProbe.get(mesh.MeshContent, state)
 					if probe and probe.status == "ready" and not probe.boxy then
-						return Shapes.fromPoints("h" .. probe.key, probe.pts, probe.size * scale, offset, false)
+						local sz = probe.size * scale
+						if state.part.Name == "Head" and not state.accessory and CONFIG.ShadowsOnAvatars then
+							-- a package head: shadows crossing it land on a shell round its mesh
+							state.polyReceive = true
+							return Shapes.shell("h" .. probe.key, probe.pts, sz, offset, true,
+								0.012 * max(abs(sz.X), abs(sz.Y), abs(sz.Z)))
+						end
+						return Shapes.fromPoints("h" .. probe.key, probe.pts, sz, offset, false)
 					end
 				end
 				return fallbackMeshShape(state, size * scale, offset, lod)
@@ -2523,8 +2670,18 @@ do
 		-- characters are seen up close: shadows sit tighter on them (but far enough off to stay
 		-- visible on phones and while the avatar animates)
 		local info = state.character and state.charInfo
-		local lift = state.character and (CONFIG.CharacterSurfaceOffset + (info and info.dist or 0) * 0.001)
-			or CONFIG.SurfaceOffset
+		local lift = CONFIG.SurfaceOffset
+		if state.character then
+			-- (farther away, a little more; out past layered clothing (a jacket) on parts it covers.
+			-- Rounded up to steps of 0.005 so the grown outlines are worked out once per step, not
+			-- again every frame the distance changes)
+			local far = (info and info.dist or 0) * 0.001
+			lift = CONFIG.CharacterSurfaceOffset + far
+			if state.covered then
+				lift = max(lift, CONFIG.LayeredClothingThickness + far)
+			end
+			lift = ceil(lift * 200) / 200
+		end
 		local dl = shape.blocky and cf:VectorToObjectSpace(Light.dir)
 		for i = 1, #faces do
 			local lf = faces[i]
@@ -3333,7 +3490,36 @@ do
 
 	local SMOOTH = Enum.SurfaceType.Smooth
 
-	local function styleShadowPart(p, layer)
+	-- Moving many parts with one Workspace:BulkMoveTo is much quicker than setting each one's
+	-- CFrame (it's how the pieces of a big shadow, and the avatar copies, are put in place).
+	local Bulk = {parts = {}, cfs = {}, n = 0, ok = true, templates = {}}
+	function Bulk.move(p, cf)
+		local n = Bulk.n + 1
+		Bulk.n = n
+		Bulk.parts[n] = p
+		Bulk.cfs[n] = cf
+	end
+	function Bulk.flush()
+		local n = Bulk.n
+		if n == 0 then
+			return
+		end
+		local parts, cfs = Bulk.parts, Bulk.cfs
+		Bulk.n = 0
+		local done = Bulk.ok and pcall(Workspace.BulkMoveTo, Workspace, parts, cfs, Enum.BulkMoveMode.FireCFrameChanged)
+		if not done then
+			Bulk.ok = false -- (not available here: one at a time)
+			for i = 1, n do
+				parts[i].CFrame = cfs[i]
+			end
+		end
+		table.clear(parts)
+		table.clear(cfs)
+	end
+	Render.bulkMove, Render.bulkFlush = Bulk.move, Bulk.flush
+
+	-- What every shadow piece looks like (copied as a whole when a piece is cloned from a template).
+	function Bulk.style(p, layer)
 		p.Anchored = true
 		p.CanCollide = false
 		p.CanTouch = false
@@ -3341,8 +3527,19 @@ do
 		p.CastShadow = false
 		p.Massless = true
 		p.Locked = true
+		p.Material = layer.material
+		p.Color = layer.color
+		p.Transparency = layer.transparency
+		-- retro stud scripts put stud textures on every part whose surfaces aren't smooth: a
+		-- shadow has smooth surfaces
+		p.TopSurface, p.BottomSurface = SMOOTH, SMOOTH
+		p.FrontSurface, p.BackSurface = SMOOTH, SMOOTH
+		p.LeftSurface, p.RightSurface = SMOOTH, SMOOTH
+	end
+
+	-- What each piece needs of its own (a clone doesn't bring it along).
+	function Bulk.guard(p, layer)
 		local material = layer.material
-		p.Material = material
 		-- a script that sets every part's material (all SmoothPlastic, say) can't change a shadow's:
 		-- it's set straight back. (At most 20 times a second, so it never fights such a script
 		-- forever.)
@@ -3359,18 +3556,18 @@ do
 				end
 			end
 		end)
-		p.Color = layer.color
-		p.Transparency = layer.transparency
-		-- retro stud scripts put stud textures on every part whose surfaces aren't smooth: a
-		-- shadow has smooth surfaces, and is put on such a script's list of parts it has done
-		p.TopSurface, p.BottomSurface = SMOOTH, SMOOTH
-		p.FrontSurface, p.BackSurface = SMOOTH, SMOOTH
-		p.LeftSurface, p.RightSurface = SMOOTH, SMOOTH
+		-- (and it goes on a stud script's list of parts it has done)
 		local done = rawget(_G, "RetroTrackedParts")
 		if type(done) == "table" then
 			done[p] = true
 		end
 	end
+
+	local function styleShadowPart(p, layer)
+		Bulk.style(p, layer)
+		Bulk.guard(p, layer)
+	end
+
 
 	-- Shadows stay plain shadows: a texture or decal another script puts on one of them (studs
 	-- from a retro stud script, say) is taken off again.
@@ -3592,18 +3789,42 @@ do
 		return kind == "b" and layer.blockPool or (kind == "o" and layer.orbPool or layer.pool)
 	end
 
+	-- New pieces are clones of one styled piece per layer and kind: one call instead of a dozen
+	-- property sets each (a big map needs thousands of them while it loads).
+	local function newPiece(layer, kind)
+		local key = layer.name .. kind
+		local templates = Bulk.templates
+		local t = templates[key]
+		if t == nil then
+			t = Instance.new(kind == "w" and "WedgePart" or "Part")
+			t.Name = kind == "b" and "ShadowQuad" or (kind == "o" and "ShadowCore" or "ShadowTri")
+			if kind == "o" then
+				t.Shape = Enum.PartType.Ball
+			end
+			Bulk.style(t, layer)
+			t.Archivable = true
+			templates[key] = t
+		end
+		local ok, w = pcall(t.Clone, t)
+		if not ok or not w then
+			w = Instance.new(t.ClassName)
+			w.Name = t.Name
+			if kind == "o" then
+				w.Shape = Enum.PartType.Ball
+			end
+			Bulk.style(w, layer)
+		end
+		Bulk.guard(w, layer)
+		return w
+	end
+
 	local function acquirePart(layer, kind)
 		local pool = poolOf(layer, kind)
 		local w = pool[#pool]
 		if w then
 			pool[#pool] = nil
 		else
-			w = Instance.new(kind == "w" and "WedgePart" or "Part")
-			w.Name = kind == "b" and "ShadowQuad" or (kind == "o" and "ShadowCore" or "ShadowTri")
-			if kind == "o" then
-				w.Shape = Enum.PartType.Ball
-			end
-			styleShadowPart(w, layer)
+			w = newPiece(layer, kind)
 			stats.wedges += 1
 		end
 		w.Parent = layer.model
@@ -3644,9 +3865,9 @@ do
 		local up = back:Cross(right)
 		local height = abs(ab:Dot(up))
 		w1.Size = V3(WEDGE_THICKNESS, height, abs(ab:Dot(back)))
-		w1.CFrame = CFrame.fromMatrix((a + b) * 0.5, right, up, back)
+		Bulk.move(w1, CFrame.fromMatrix((a + b) * 0.5, right, up, back))
 		w2.Size = V3(WEDGE_THICKNESS, height, abs(ac:Dot(back)))
-		w2.CFrame = CFrame.fromMatrix((a + c) * 0.5, -right, up, -back)
+		Bulk.move(w2, CFrame.fromMatrix((a + c) * 0.5, -right, up, -back))
 		return true
 	end
 
@@ -3660,7 +3881,7 @@ do
 		back /= d
 		up /= h
 		w.Size = V3(WEDGE_THICKNESS, h, d)
-		w.CFrame = CFrame.fromMatrix((Q + R) * 0.5, up:Cross(back), up, back)
+		Bulk.move(w, CFrame.fromMatrix((Q + R) * 0.5, up:Cross(back), up, back))
 		return true
 	end
 
@@ -3770,7 +3991,7 @@ do
 						bl[nb + 1] = b
 					end
 					b.Size = V3(sx, WEDGE_THICKNESS, sz)
-					b.CFrame = cf
+					Bulk.move(b, cf)
 					if color then
 						b.Color = color
 					end
@@ -3815,6 +4036,7 @@ do
 				end
 			end
 		end
+		Bulk.flush()
 		for i = #wl, nw + 1, -1 do
 			releasePart(layer, "w", wl[i])
 			wl[i] = nil
@@ -4870,10 +5092,12 @@ do
 		local p = wf.o + wf.n * 0.06
 		local inside = false
 		for _, q in ipairs(owner.members) do
-			if q ~= st and q.shadeKind == "box" and not q.dead and q.isReceiver then
+			local kind = q.shadeKind
+			if q ~= st and (kind == "box" or kind == "mesh" or kind == "charmesh") and not q.dead and q.isReceiver then
 				local part = q.part
 				local lp = part.CFrame:PointToObjectSpace(p)
-				local hs = part.Size * 0.5
+				-- (a mesh limb doesn't fill all of its box: only well inside it counts)
+				local hs = part.Size * (kind == "box" and 0.5 or 0.375)
 				if abs(lp.X) < hs.X and abs(lp.Y) < hs.Y and abs(lp.Z) < hs.Z then
 					inside = true
 					break
@@ -4905,7 +5129,8 @@ do
 			local minX, maxX, minY, maxY, minZ, maxZ = huge, -huge, huge, -huge, huge, -huge
 			for i = 1, #members do
 				local st = members[i]
-				if st.isReceiver and not st.dead and (st.ltmLevel or 0) == 0 then
+				-- (a part wholly in shadow is darkened by its copy instead: see deepInShadow)
+				if st.isReceiver and not st.dead and (st.ltmLevel or 0) == 0 and not st.deepShade then
 					local shape = getShape(st, lod)
 					if shape and shape.faces then
 						local faces = getWorldFaces(st, shape)
@@ -4944,10 +5169,10 @@ do
 				for k = 1, nr do
 					local st = RECV[k]
 					local faces = st.wf
-					local boxy = st.shadeKind == "box"
+					local tucked = st.shadeKind == "box" or (st.wfShape ~= nil and st.wfShape.shell == true)
 					for f = 1, #faces do
 						local wf = faces[f]
-						if wf.s > MIN_LIT and not (boxy and buried(owner, st, f, wf, now)) then
+						if wf.s > MIN_LIT and not (tucked and buried(owner, st, f, wf, now)) then
 							local from = Out.nPoly + 1
 							for i = 1, #casters do
 								local c = casters[i]
@@ -5586,6 +5811,22 @@ do
 		return n >= 2
 	end
 
+	-- Wholly in shadow (a head or mesh limb that takes shadows on a shell): every one of seven
+	-- points across it is. Then one copy darkens all of it, as cheaply as can be; the shell's
+	-- many polygons are only drawn on a part that a shadow's edge really crosses.
+	local function deepInShadow(st)
+		local part = st.part
+		local cf, size = part.CFrame, part.Size
+		local len = CONFIG.MaxShadowLength
+		local p = cf.Position
+		local up = cf.UpVector * (size.Y * 0.3)
+		if not (blocked(p, len) and blocked(p + up, len) and blocked(p - up, len)) then
+			return false
+		end
+		local r, l = cf.RightVector * (size.X * 0.4), cf.LookVector * (size.Z * 0.4)
+		return blocked(p + r, len) and blocked(p - r, len) and blocked(p + l, len) and blocked(p - l, len)
+	end
+
 	-- Where a bone sits under its part ("Head/Jaw/..."), to pair a copy's bones with the real ones.
 	local function bonePath(bone, root)
 		local path = bone.Name
@@ -5793,8 +6034,17 @@ do
 				-- a lamp shining on it (2013 edition) lights it: no shade, no dark side
 				st.lampLit = Lamps.active and Lamps.lights(st.part.Position, st.character) or false
 				st.inShade = not st.lampLit and inShadow(st)
+				local deep = st.inShade and st.polyReceive == true and st.shadeKind ~= "box" and deepInShadow(st)
+				if deep ~= (st.deepShade or false) then
+					st.deepShade = deep
+					-- (its polygons go, or come back)
+					if info.recvRec then
+						info.recvRec.lightVersion = -1
+					end
+				end
 			else
 				st.inShade = nil
+				st.deepShade = nil
 			end
 		end
 		info.shadeCursor = cursor
@@ -5802,7 +6052,8 @@ do
 		local lit, known = 0, 0
 		for i = 1, n do
 			local st = members[i]
-			st.shaded = st.shadeKind ~= nil and st.inShade == true and not (st.polyReceive and polyRecv)
+			st.shaded = st.shadeKind ~= nil and st.inShade == true
+				and not (st.polyReceive and polyRecv and not st.deepShade)
 			if st.inShade ~= nil and visibleMember(st) then
 				known += 1
 				if not st.inShade then
@@ -5904,7 +6155,6 @@ do
 					if copy.Size ~= size then
 						copy.Size = size
 					end
-					copy.CFrame = cf
 					local mesh = st.copyMesh
 					if mesh then
 						local want = st.copyScale * scale
@@ -5922,17 +6172,20 @@ do
 					if copy.Parent ~= home then
 						copy.Parent = home
 					end
+					Render.bulkMove(copy, cf)
 				end
 			elseif copy and copy.Parent then
 				copy.Parent = nil
 			end
 		end
+		Render.bulkFlush()
 	end
 
 	function BodyShade.clear(info)
 		for _, st in ipairs(info.members) do
 			st.shaded = false
 			st.inShade = nil
+			st.deepShade = nil
 			local copy = st.shadeCopy
 			if copy and copy.Parent then
 				copy.Parent = nil
@@ -7148,6 +7401,7 @@ do
 				end
 				if st.part.Name == "Head" and not st.accessory then
 					head = st.classicHead and "classic (dark side in facet steps)"
+						or (st.polyReceive and st.shadeKind ~= "box" and "mesh (copy, takes shadows on a shell)")
 						or (st.shadeKind == "mesh" and "mesh (copy)" or tostring(st.shadeKind))
 				end
 			end
@@ -7736,6 +7990,17 @@ do
 				info.sortDist = info.isLocal and -1 or d
 				nc += 1
 				CHAR_LIST[nc] = info
+				info.parked = nil
+			elseif not info.parked then
+				-- (no root part for now - respawning, or taken out of the world): its shadows
+				-- mustn't stay frozen where it last stood
+				info.parked = true
+				Silhouette.hide(info)
+				dropRecord(info.casterRec)
+				info.casterRec = nil
+				dropRecord(info.recvRec)
+				info.recvRec = nil
+				BodyShade.clear(info)
 			end
 		end
 		for i = #CHAR_LIST, nc + 1, -1 do
@@ -7894,13 +8159,30 @@ do
 		frameId += 1
 		local now = clock()
 		-- until the first load is complete, a bigger budget - as long as the game keeps running
-		-- smoothly (above about 36 fps). After that (walking into new areas of a big map) the
+		-- smoothly (above about 30 fps). After that (walking into new areas of a big map) the
 		-- normal small one, so phones don't stutter.
-		local firstLoad = not stats.loaded
+		-- (two minutes at most: something that can never be built mustn't keep the big budget on)
+		local firstLoad = not stats.loaded and now - (stats.loadStart or now) < 120
 		RaySample.budget = warm and 40 or (firstLoad and 10 or 3)
 		local frameBudget = touchOnly and CONFIG.MobileFrameBudget or CONFIG.FrameBudget
 		local loadBudget = touchOnly and CONFIG.MobileLoadingBudget or CONFIG.LoadingBudget
-		local budget = budgetMs or ((firstLoad and dt < 1 / 36) and max(loadBudget, frameBudget) or frameBudget)
+		local budget = frameBudget
+		if firstLoad then
+			-- (it grows while the game keeps running smoothly - up to twice the loading budget -
+			-- and drops back at once when frames slow down, so loading goes as fast as the device
+			-- allows without making it stutter)
+			local b = stats.loadBudget or loadBudget
+			if dt < 1 / 50 then
+				b = min(b + 0.5, loadBudget * 2)
+			elseif dt > 1 / 33 then
+				b = max(b - 2, frameBudget)
+			end
+			stats.loadBudget = b
+			if dt < 1 / 30 then
+				budget = max(b, frameBudget)
+			end
+		end
+		budget = budgetMs or budget
 		-- Roblox's own shadows stay off (a game script may keep switching them on)
 		if started and enabled and CONFIG.DisableRobloxShadows and now - (lastShadowCheck or 0) > 1 then
 			lastShadowCheck = now
@@ -8279,6 +8561,7 @@ local function mainLoop()
 		Render.setVisible(Light.valid)
 	end
 	local loadStart, doneFrames = clock(), 0
+	stats.loadStart = loadStart
 	while alive do
 		local dt = RunService.Heartbeat:Wait()
 		if not alive then
