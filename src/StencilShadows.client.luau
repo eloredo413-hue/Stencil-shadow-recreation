@@ -34,8 +34,14 @@
 	   with Shadows off just light things up, like in Roblox).
 	 * Something looks wrong? Set ShowDiagnostics = true and screenshot the box it shows.
 
+	 * Round-based games: maps kept in ReplicatedStorage / Lighting are prepared ahead of time, and
+	   a new map loads like the first one. Phones drawing with parts use fewer pieces
+	   (Performance). Extras: pixelated shadows (ShadowShape), lamps turned up / recolored by the
+	   script (LampBrightness, LampRange, LampColor), localized ambient light (AmbientZones,
+	   IndoorAmbient), and baked shadows (Bake / ExportObj, UseBakedShadows - see the README).
+
 	 Other scripts can use _G.StencilShadows:  SetEnabled(bool), Toggle(), IsEnabled(),
-	 Rebuild(), GetStats(), Destroy().
+	 Rebuild(), GetStats(), Bake(parent), ExportObj(), Destroy().
 	============================================================================================
 ]]
 
@@ -67,13 +73,34 @@ local CONFIG = {
 	GlowingPartsStayLit = true,           -- Neon parts give off light: shadows don't darken them
 	TransparentShadows = false,           -- TRANSPARENT_SHADOWS_ENABLED: see-through parts cast
 	TransparentShadowTransparency = 0.75, -- ...lighter shadows tinted with their own color
+	ShadowShape = "Smooth",               -- "Smooth" | "Pixelated": shadows made of square pixels
+	                                      -- PixelSize studs wide, like a low-resolution shadow map
+	PixelSize = 1,
 
 	-- Lamps (the 2013 edition turns this on) -----------------------------------------------------
 	DynamicLights = false,                -- PointLights, SpotLights and SurfaceLights light up the
 	                                      -- sun's shadows where they shine and cast stencil shadows
 	                                      -- of their own there (in 2013 both were in the game)
 	LightPoolSize = 0.6,                  -- how much of a lamp's Range takes the shadow away fully
-	LightFade = true,                     -- a lighter ring around each pool of light
+	LightFade = true,                     -- a lighter ring around each pool of light (faded edges)
+	LampBrightness = 1,                   -- every lamp's Brightness times this. 0: Roblox's own lamp
+	                                      -- light is off and only the stencil system lights things
+	                                      -- up (with DynamicLights the pools of light stay)
+	LampRange = 1,                        -- every lamp's Range times this
+	LampColor = false,                    -- a Color3 for every lamp (false = their own colors)
+	MaxLampRange = 60,                    -- LampRange never takes a lamp past this (Roblox's own limit)
+
+	-- Ambient light -----------------------------------------------------------------------------
+	AmbientZones = true,                  -- localized ambient light: a part tagged "AmbientZone"
+	                                      -- (CollectionService) or with the attribute AmbientZone =
+	                                      -- true sets the ambient light while the camera is inside
+	                                      -- it, from its attributes Ambient / OutdoorAmbient (Color3),
+	                                      -- Brightness / ExposureCompensation (numbers) - any of them
+	IndoorAmbient = false,                -- a Color3: the ambient light under a roof, found by itself
+	                                      -- (false = off). E.g. Color3.fromRGB(40, 40, 48)
+	IndoorOutdoorAmbient = false,         -- ...and the outdoor ambient there (false: IndoorAmbient)
+	IndoorRoofHeight = 120,               -- studs above the camera a roof can be for IndoorAmbient
+	AmbientFadeTime = 0.8,                -- seconds the ambient light takes to change over
 
 	-- Renderer ----------------------------------------------------------------------------------
 	Backend = "Auto",                     -- "Auto" | "EditableMesh" | "Parts"
@@ -85,6 +112,9 @@ local CONFIG = {
 	MinLightElevation = 1.5,              -- degrees; sun AND moon lower than this = no shadows
 	MinShadowElevation = 8,               -- degrees; a lower light is raised to this angle
 	LightUpdateAngle = 0.6,               -- degrees the light must move before map shadows rebuild
+	LoadingLightAngle = 25,               -- ...while the map first loads (a day/night cycle's sun
+	                                      -- used to keep it from ever finishing)
+	RebuildLightAngle = 8,                -- ...while a rebuild after that is still going
 	MaxShadowLength = 600,                -- studs a shadow can reach past its caster
 
 	-- Range & detail ----------------------------------------------------------------------------
@@ -131,12 +161,19 @@ local CONFIG = {
 	MaxLooseReceivers = 24,
 
 	-- Performance -------------------------------------------------------------------------------
+	Performance = "Auto",                 -- "Auto": "Fast" on phones and tablets drawing with parts
+	                                      -- (every piece of shadow is a part there), "Quality"
+	                                      -- everywhere else. "Fast": a ball's dark side is one smooth
+	                                      -- piece instead of a few hundred facets, balls get no
+	                                      -- shadows on them, round shadows have fewer sides
 	FrameBudget = 4.2,                    -- milliseconds of work per frame
 	MobileFrameBudget = 2.5,              -- the same on phones and tablets (they have less to spare)
 	LoadingBudget = 9,                    -- milliseconds per frame until the first load is complete (up
 	                                      -- to twice this while the game runs smoothly)
-	MobileLoadingBudget = 6,              -- the same on phones (both only while the game runs above
-	                                      -- about 30 fps; slower frames get the normal budget)
+	MobileLoadingBudget = 6,              -- the same on phones (both shrink back toward the normal
+	                                      -- budget when the game drops below ~48 / ~21 fps)
+	HideBuriedFaces = true,               -- no shadows on faces lying flat against other blocks
+	                                      -- (wall ends, the top of a block under another)
 	RegisterPerFrame = 4000,              -- instances scanned per frame at startup (also time-limited)
 	PollPerFrame = 250,                   -- resting unanchored parts checked for movement per frame
 
@@ -160,6 +197,24 @@ local CONFIG = {
 	WholeMapParts = 12000,                -- most parts for a whole-map load with EditableMesh...
 	PartsWholeMapParts = 4000,            -- ...and when drawing with parts
 	WholeMapPauseMax = 20,                -- seconds the pause may last for a whole-map load
+
+	-- Round-based games -------------------------------------------------------------------------
+	PreloadMaps = true,                   -- maps kept in the folders below (where round-based games
+	                                      -- keep them) get their meshes read ahead of time, so their
+	                                      -- shadows build fast once a map is loaded into the game
+	PreloadFolders = {"ReplicatedStorage", "Lighting"},
+	NewMapBoost = true,                   -- a new map loading in (lots of parts at once) loads with
+	                                      -- the loading budget and counter, like at the start
+	NewMapParts = 150,                    -- this many parts arriving within NewMapSeconds = a new map
+	NewMapSeconds = 3,
+
+	-- Baked shadows -----------------------------------------------------------------------------
+	UseBakedShadows = true,               -- a "StencilShadowsBaked" model in the workspace (made by
+	                                      -- _G.StencilShadows.Bake() - see the README) is used for the
+	                                      -- map's shadows instead of building them, while the light is
+	                                      -- where it was when they were baked
+	BakedLightAngle = 1.5,                -- ...within this many degrees
+	ExportBothSides = true,               -- ExportObj writes each triangle facing both ways
 }
 
 ----------------------------------------------------------------------------------------------------
@@ -180,22 +235,18 @@ local clock = os.clock
 local V3 = Vector3.new
 local ZERO = Vector3.zero
 local XAXIS, YAXIS, ZAXIS = Vector3.xAxis, Vector3.yAxis, Vector3.zAxis
-local tsort, tremove, tcreate = table.sort, table.remove, table.create
+local tsort, tcreate = table.sort, table.create
 
 local CONTAINER_NAME = "__StencilShadows"
 local TINT_CONTAINER_NAME = "__StencilShadowsTinted"
-local PROBE_NAME = "__StencilShadowsProbe"
-local SILHOUETTE_NAME = "__StencilShadowsSilhouettes"
-local LIT_CONTAINER_NAME = "__StencilShadowsLampRing"
-local ROUND_CONTAINER_NAME = "__StencilShadowsRound"
-local SILHOUETTE_GUI = "StencilSilhouette"
+local NAMES = {probe = "__StencilShadowsProbe", silhouettes = "__StencilShadowsSilhouettes",
+	lampRing = "__StencilShadowsLampRing", round = "__StencilShadowsRound", silhouetteGui = "StencilSilhouette"}
 local SAVED_SHADOWS_ATTR = "StencilShadowsSavedGlobalShadows"
 
 local CONTACT = 0.01       -- studs; caster points this close to a surface count as touching it
 local MIN_LIT = 0.02       -- a face must face the light at least this much (cosine) to receive
 local MIN_AREA = 4e-4      -- shadow pieces smaller than this (studs^2) are dropped
 local MARGIN = 0.25        -- studs added around spatial queries
-local TERRAIN_OFFSET = 0.12
 -- Shadow pieces drawn as parts are this thick. Drawn as plain see-through parts ("Direct"), their
 -- sides would show as faint lines along every seam, so there they're as thin as Roblox allows.
 local WEDGE_THICKNESS = CONFIG.RenderStyle == "Direct" and 0.001 or 0.01
@@ -224,15 +275,15 @@ do
 	local playerGui = LocalPlayer and LocalPlayer:FindFirstChildOfClass("PlayerGui")
 	if playerGui then
 		for _, child in ipairs(playerGui:GetChildren()) do
-			if child.Name == SILHOUETTE_GUI then
+			if child.Name == NAMES.silhouetteGui then
 				pcall(child.Destroy, child)
 			end
 		end
 	end
 	for _, child in ipairs(Workspace:GetChildren()) do
 		local name = child.Name
-		if name == CONTAINER_NAME or name == TINT_CONTAINER_NAME or name == PROBE_NAME or name == SILHOUETTE_NAME
-			or name == LIT_CONTAINER_NAME or name == ROUND_CONTAINER_NAME
+		if name == CONTAINER_NAME or name == TINT_CONTAINER_NAME or name == NAMES.probe or name == NAMES.silhouettes
+			or name == NAMES.lampRing or name == NAMES.round
 			or name == "__StencilShadowReceivers" then
 			pcall(child.Destroy, child)
 		end
@@ -262,12 +313,13 @@ local errorCount = 0
 local rebuildRequested = false
 local refreshSoon = false      -- a new map chunk appeared: activate it next frame
 local meshMode = false         -- shadows are drawn into EditableMesh pages (not parts)
+local fastMode = false         -- Performance "Fast": fewer, bigger shadow pieces (see Render.setDetail)
 local holdHidden = false       -- shadows stay hidden while the start-up pause builds them
 local started = false          -- the start-up pause is over
 local newCharacter = false     -- a character appeared since the last character refresh
 
 local stats = {parts = 0, records = 0, pages = 0, wedges = 0, meshLoads = 0, frameMs = 0, backend = "Parts", loadPauseMs = 0,
-	builds = 0}
+	builds = 0, lastBuildAt = 0, burstAt = 0, burst = 0, newMaps = 0}
 
 -- Functions shared between sections. Each section below is its own do-block so the script stays
 -- far below Luau's limit of 200 locals per function.
@@ -275,6 +327,7 @@ local getShape, onShapeChanged, onPartChanged
 local markDirty, markDependentsDirty, addToChunk, removeFromChunk, queueUpstream
 local convexHull, clipLine, clipByLines, polyArea, reversePoly, edgeLines, setLine
 local updateLight, supportPoints, waitForMesh, getGeom, getWorldFaces
+local Ambient = {}             -- localized ambient light (see its section)
 local resetOut, emitFace, emitPlain, emitWorld, emitCore, lightOverlap, castOnFace, drapeOnTerrain, grownFace
 local queryBox, dropRecord, buildStaticCaster, buildDynamicCaster, buildReceiverRecord, safeCall
 local register, unregister, processChanges, processRemovals, processAdds, processCharacterChanges
@@ -539,6 +592,9 @@ local Light = {
 	L = -YAXIS,    -- the direction light travels
 	a = XAXIS,     -- a and b are perpendicular to L, with a:Cross(b) == L
 	b = ZAXIS,
+	-- while the map's shadows are still being rebuilt, the light has to move this many degrees
+	-- (not LightUpdateAngle) before they start over (false = not rebuilding)
+	busy = false,
 }
 
 do
@@ -594,6 +650,12 @@ do
 			return false
 		end
 		local moved = dir:Dot(Light.dir) < cos(rad(CONFIG.LightUpdateAngle))
+		if moved and Light.busy and Light.valid and dir:Dot(Light.dir) > cos(rad(Light.busy)) then
+			-- the map is still being rebuilt for the last move: that finishes first. (A sun that
+			-- keeps turning - a day/night cycle - restarted it every few seconds, so on a phone
+			-- it never got far: shadows stuck at the first few parts.)
+			moved = false
+		end
 		if not Light.valid then
 			Light.valid = true
 			if moved or Light.version == 0 then
@@ -962,9 +1024,11 @@ do
 	-- the light instead of following the facets.
 	local SURFACE_FLOAT = {0.07, 0.15, 0.35} -- studs a facet corner may float off the curve: near / mid / far
 
+	local FAST_SEGMENTS = {12, 10, 8}
 	local function outlineSegments(lod)
 		local list = CONFIG.CurveSegments
-		return list[lod] or list[#list] or 12
+		local n = list[lod] or list[#list] or 12
+		return fastMode and min(n, FAST_SEGMENTS[lod] or 8) or n
 	end
 
 	-- How many facets go around a curve (largest radius R, smallest r), and the clearance they
@@ -1140,7 +1204,7 @@ do
 		if slack > 1e-4 then
 			want = 2 * pi / (sqrt(2 * slack) * (sphere and 1.4142 or 2))
 		end
-		local most = sphere and (meshMode and 3 or 2) or (meshMode and 4 or 2)
+		local most = fastMode and 1 or (sphere and (meshMode and 3 or 2) or (meshMode and 4 or 2))
 		return max(1, min(most, ceil(want / CLASSIC_SIDES - 1e-6))), mrel
 	end
 
@@ -1977,7 +2041,7 @@ do
 		local m = MeshProbe.model
 		if m == nil or m.Parent == nil then
 			m = Instance.new("Model")
-			m.Name = PROBE_NAME
+			m.Name = NAMES.probe
 			m.Parent = Workspace
 			MeshProbe.model = m
 		end
@@ -2897,23 +2961,69 @@ do
 	-- A still part appeared, changed or came to rest (or stopped being one).
 	function LightGrid.update(st)
 		LightGrid.remove(st)
-		if fileable(st) and LightGrid.lightVersion == Light.version then
+		local job = LightGrid.job
+		if fileable(st) and (LightGrid.lightVersion == Light.version or (job and job.version == Light.version)) then
 			file(st)
 		end
+	end
+
+	-- After the light moves every part is filed again. On a huge map that's thousands of parts -
+	-- a freeze of a second or more on a phone, every time the sun moved - so it's done a slice
+	-- at a time, within the frame's budget; nothing still is built until it's done. Returns true
+	-- once the grid is ready.
+	function LightGrid.prepare(deadline)
+		if LightGrid.lightVersion == Light.version then
+			return true
+		end
+		local job = LightGrid.job
+		if not job or job.version ~= Light.version then
+			LightGrid.cells, LightGrid.big, LightGrid.entries = {}, {}, {}
+			local list = {}
+			for _, st in pairs(states) do
+				list[#list + 1] = st
+			end
+			job = {version = Light.version, list = list, i = 1}
+			LightGrid.job = job
+		end
+		local list, i, entries = job.list, job.i, LightGrid.entries
+		while i <= #list do
+			local st = list[i]
+			i += 1
+			if not entries[st] and fileable(st) then
+				file(st)
+			end
+			if i % 64 == 0 and clock() > deadline then
+				break
+			end
+		end
+		job.i = i
+		if i > #list then
+			LightGrid.lightVersion, LightGrid.job = Light.version, nil
+			stats.refiling = 0
+			return true
+		end
+		stats.refiling = #list - i + 1
+		return false
 	end
 
 	-- Still parts (their states) whose light-space box overlaps this one (in Light.a / b / L
 	-- coordinates, as queryBox takes them).
 	function LightGrid.query(minX, maxX, minY, maxY, minZ, maxZ)
 		if LightGrid.lightVersion ~= Light.version then
-			-- the light moved: everything filed again
-			LightGrid.cells, LightGrid.big, LightGrid.entries = {}, {}, {}
-			LightGrid.lightVersion = Light.version
-			for _, st in pairs(states) do
-				if fileable(st) then
-					file(st)
+			local job = LightGrid.job
+			if job and job.version == Light.version then
+				-- being filed again a slice at a time (a moving character's shadow, meanwhile):
+				-- Roblox's own query
+				local out = {}
+				for _, p in ipairs(queryBox(minX, maxX, minY, maxY, minZ, maxZ)) do
+					local st = states[p]
+					if st and fileable(st) then
+						out[#out + 1] = st
+					end
 				end
+				return out
 			end
+			LightGrid.prepare(huge) -- (the light moved: everything filed again)
 		end
 		local stamp = LightGrid.stamp + 1
 		LightGrid.stamp = stamp
@@ -3074,11 +3184,13 @@ do
 			and wf.maxZ > g.minZ and wf.minZ < g.maxZ + CONFIG.MaxShadowLength
 	end
 
-	local function finishPolygon(count, wf, g, tint)
+	local RX, RY = {}, {}    -- one row of pixels (ShadowShape "Pixelated")
+
+	local function clipAndEmit(px, py, count, wf, g, tint)
 		local lf = wf.lf
 		-- cut to the face, grown past its edges so shadows on neighbouring faces meet
 		local grown = grownFace(lf, wf.lift)
-		local n, xs, ys = clipByLines(PX, PY, count, grown.lines, grown.nLines)
+		local n, xs, ys = clipByLines(px, py, count, grown.lines, grown.nLines)
 		if n < 3 then
 			return
 		end
@@ -3094,6 +3206,81 @@ do
 			return
 		end
 		emitFace(wf, xs, ys, n, tint)
+	end
+
+	-- ShadowShape "Pixelated": the shadow is redrawn as square pixels of PixelSize studs on a grid
+	-- fixed to the world (on a sloped face, the grid of the world plane it faces most), one strip
+	-- of pixels per row. A pixel is in when its middle is in the shadow, so shadows that touch
+	-- share their pixels without gaps or overlaps.
+	local function pixelate(count, wf, g, tint)
+		local nrm, o, u, v = wf.n, wf.o, wf.u, wf.v
+		local ax, ay, az = abs(nrm.X), abs(nrm.Y), abs(nrm.Z)
+		local P, Q
+		if ay >= ax and ay >= az then
+			P, Q = XAXIS, ZAXIS
+		elseif ax >= az then
+			P, Q = ZAXIS, YAXIS
+		else
+			P, Q = XAXIS, YAXIS
+		end
+		-- face (x, y) -> grid (p, q) = (op + x*a + y*b, oq + x*c + y*d), and back
+		local op, oq = o:Dot(P), o:Dot(Q)
+		local a, b, c, d = u:Dot(P), v:Dot(P), u:Dot(Q), v:Dot(Q)
+		local det = a * d - b * c
+		if abs(det) < 1e-6 then
+			return clipAndEmit(PX, PY, count, wf, g, tint)
+		end
+		local size = max(CONFIG.PixelSize, 0.05)
+		if count < 3 then
+			return
+		end
+		local qMin, qMax = huge, -huge
+		for i = 1, count do
+			local q = oq + PX[i] * c + PY[i] * d
+			SX[i], SY[i] = op + PX[i] * a + PY[i] * b, q
+			qMin, qMax = min(qMin, q), max(qMax, q)
+		end
+		local first, last = floor(qMin / size), floor(qMax / size)
+		if last - first > 400 then
+			return clipAndEmit(PX, PY, count, wf, g, tint) -- (far too many rows: drawn smooth)
+		end
+		local flip = det < 0
+		for row = first, last do
+			local qc = (row + 0.5) * size
+			local lo, hi = huge, -huge
+			for i = 1, count do
+				local j = i % count + 1
+				local q1, q2 = SY[i], SY[j]
+				if (q1 <= qc) ~= (q2 <= qc) then
+					local p = SX[i] + (SX[j] - SX[i]) * (qc - q1) / (q2 - q1)
+					lo, hi = min(lo, p), max(hi, p)
+				end
+			end
+			local c0, c1 = 0, -1
+			if lo <= hi then -- (a row through the shape: the pixels whose middles are in it)
+				c0, c1 = ceil(lo / size - 0.5), floor(hi / size - 0.5)
+			end
+			if c0 <= c1 then
+				local p0, p1 = c0 * size - op, (c1 + 1) * size - op
+				local q0, q1 = row * size - oq, (row + 1) * size - oq
+				-- corners in face coordinates, counter-clockwise on the face
+				for k = 1, 4 do
+					local pp = (k == 1 or k == 4) and p0 or p1
+					local qq = k <= 2 and q0 or q1
+					local idx = flip and (5 - k) or k
+					RX[idx] = (d * pp - b * qq) / det
+					RY[idx] = (a * qq - c * pp) / det
+				end
+				clipAndEmit(RX, RY, 4, wf, g, tint)
+			end
+		end
+	end
+
+	local function finishPolygon(count, wf, g, tint)
+		if CONFIG.ShadowShape == "Pixelated" then
+			return pixelate(count, wf, g, tint)
+		end
+		clipAndEmit(PX, PY, count, wf, g, tint)
 	end
 
 	-- Points where the plane through `o` with normal `nrm` cuts an ellipsoid.
@@ -3403,7 +3590,7 @@ do
 		if abs(det) < 1e-12 then
 			return
 		end
-		local off = nrm * TERRAIN_OFFSET
+		local off = nrm * 0.12 -- (studs above the terrain)
 		for k = 1, n do
 			local x, y = xs[k], ys[k]
 			local wa = ((yb - yc) * (x - xc) + (xc - xb) * (y - yc)) / det
@@ -3681,7 +3868,7 @@ do
 		if list then
 			for i = #list, 1, -1 do
 				if list[i] == pg then
-					tremove(list, i)
+					table.remove(list, i)
 				end
 			end
 			if #list == 0 then
@@ -4073,6 +4260,7 @@ do
 				Render.meshOk = false
 				meshMode = false
 				stats.backend = "Parts"
+				Render.setDetail()
 				destroyPage(pg)
 				rebuildRequested = true
 			end
@@ -4334,7 +4522,7 @@ do
 				return true
 			end
 		end
-		return false
+		return next(Render.baked.roots) ~= nil and Render.baked.owns(inst)
 	end
 
 	-- A copy of an avatar part, darkened by the Highlight like any shadow (see BodyShade).
@@ -4360,17 +4548,18 @@ do
 			Enum.Material.SmoothPlastic, Color3.new(0.5, 0.5, 0.5))
 		if direct and CONFIG.RoundShading == "Blocky" then
 			-- Direct style: balls' dark sides (drawn with parts) under a Highlight of their own
-			makeLayer("round", ROUND_CONTAINER_NAME, true, 0.999, Enum.Material.Neon, CONFIG.ShadowColor)
+			makeLayer("round", NAMES.round, true, 0.999, Enum.Material.Neon, CONFIG.ShadowColor)
 		end
 		if CONFIG.DynamicLights then
 			-- the lighter ring around a lamp's light: half as dark as a shadow
-			local layer = makeLayer("dim", LIT_CONTAINER_NAME, not direct,
+			local layer = makeLayer("dim", NAMES.lampRing, not direct,
 				direct and (1 - (1 - CONFIG.DirectTransparency) * 0.5) or 0.999, Enum.Material.Neon, CONFIG.ShadowColor)
 			local hl = layer.model:FindFirstChildOfClass("Highlight")
 			if hl then
 				hl.FillTransparency = 1 - (1 - CONFIG.ShadowTransparency) * 0.5
 			end
 		end
+		Render.setDetail()
 		local ok, em = pcall(function()
 			return AssetService:CreateEditableMesh()
 		end)
@@ -4399,6 +4588,358 @@ do
 			end
 		end
 		pcall(em.Destroy, em)
+		Render.setDetail()
+	end
+
+	-- Performance: "Fast" on phones and tablets that draw with parts ("Auto"), where every shadow
+	-- piece is a part of its own: a round ball's dark side is one smooth piece instead of the
+	-- classic facets (about 300 parts a tree top), fewer sides on round shadows.
+	function Render.setDetail()
+		local mode = CONFIG.Performance
+		fastMode = mode == "Fast" or (mode ~= "Quality" and not meshMode and UserInputService.TouchEnabled
+			and not UserInputService.KeyboardEnabled)
+		stats.detail = fastMode and "Fast" or "Quality"
+	end
+
+	-- Baking (see API.Bake / API.ExportObj): the map's still shadows as they are drawn now.
+	-- Every static record's pieces, per layer (parts), or its mesh pages (EditableMesh).
+	local function staticRecords()
+		local out = {}
+		for _, st in pairs(states) do
+			local rec = st.casterRec
+			if rec and rec.pool == "static" and not st.dead then
+				out[#out + 1] = rec
+			end
+		end
+		return out
+	end
+
+	-- The triangles of a shadow piece (a wedge, a thin block), in world space, into `out`.
+	local function pieceTriangles(w, out)
+		local cf, size = w.CFrame, w.Size
+		if w.ClassName == "WedgePart" then
+			local h, d = size.Y / 2, size.Z / 2
+			out[#out + 1] = cf * V3(0, -h, -d)
+			out[#out + 1] = cf * V3(0, -h, d)
+			out[#out + 1] = cf * V3(0, h, d)
+		elseif w.Name == "ShadowQuad" then
+			local x, z = size.X / 2, size.Z / 2
+			local c1, c2, c3, c4 = cf * V3(-x, 0, -z), cf * V3(x, 0, -z), cf * V3(x, 0, z), cf * V3(-x, 0, z)
+			out[#out + 1], out[#out + 2], out[#out + 3] = c1, c2, c3
+			out[#out + 1], out[#out + 2], out[#out + 3] = c1, c3, c4
+		elseif w.Name == "ShadowCore" then
+			-- a ball: a low sphere (8 around, 6 up) is plenty for a dark middle
+			local r = min(size.X, size.Y, size.Z) / 2
+			local function at(i, j)
+				local th, ph = i / 8 * 2 * pi, j / 6 * pi
+				return cf * V3(r * sin(ph) * cos(th), r * cos(ph), r * sin(ph) * sin(th))
+			end
+			for j = 0, 5 do
+				for i = 0, 7 do
+					local a, b, c, d = at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)
+					if j > 0 then
+						out[#out + 1], out[#out + 2], out[#out + 3] = a, b, c
+					end
+					if j < 5 then
+						out[#out + 1], out[#out + 2], out[#out + 3] = a, c, d
+					end
+				end
+			end
+		end
+	end
+
+	-- The pieces of the bake in use now (if any) in this layer: they're part of the map's still
+	-- shadows too (the parts it has get none of their own).
+	local function bakedPieces(name)
+		local out = {}
+		local baked = Render.baked
+		local root = baked.active and baked.root
+		for _, sub in ipairs(root and baked.subs[root] or {}) do
+			if sub.Name == name then
+				for _, c in ipairs(sub:GetChildren()) do
+					if c:IsA("BasePart") then
+						out[#out + 1] = c
+					end
+				end
+			end
+		end
+		return out
+	end
+
+	-- Every triangle of the map's still shadows: {a, b, c, a, b, c, ...} per layer name (only
+	-- the mesh pages' ones with `pagesOnly`).
+	function Render.staticTriangles(pagesOnly)
+		local byLayer = {}
+		local function list(name)
+			local t = byLayer[name]
+			if not t then
+				t = {}
+				byLayer[name] = t
+			end
+			return t
+		end
+		for pg in pairs(allPages) do
+			if pg.alive and string.sub(pg.setKey, -6) == "static" then
+				local em, c = pg.mesh, pg.center
+				local out = list(string.sub(pg.setKey, 1, -7))
+				local ok, faces = pcall(em.GetFaces, em)
+				for _, fid in ipairs(ok and faces or {}) do
+					local vs = em:GetFaceVertices(fid)
+					local a, b, d = em:GetPosition(vs[1]), em:GetPosition(vs[2]), em:GetPosition(vs[3])
+					if (b - a):Cross(d - a).Magnitude > 1e-5 then -- (not the specks pinning its bounds)
+						out[#out + 1], out[#out + 2], out[#out + 3] = c + a, c + b, c + d
+					end
+				end
+			end
+		end
+		for _, rec in ipairs(pagesOnly and {} or staticRecords()) do
+			for _, pl in pairs(rec.parts or {}) do
+				local out = list(pl.layer.name)
+				for i = 1, #pl do
+					pieceTriangles(pl[i], out)
+				end
+			end
+		end
+		if not pagesOnly then
+			for name in pairs(Render.layers) do
+				for _, w in ipairs(bakedPieces(name)) do
+					pieceTriangles(w, list(name))
+				end
+			end
+		end
+		return byLayer
+	end
+
+	-- A model holding a copy of the map's still shadows as plain parts (with the Highlight a layer
+	-- uses, set up again): saved into a place, it shows them without building anything.
+	function Render.bake()
+		local model = Instance.new("Model")
+		model.Name = "StencilShadowsBaked"
+		local byLayer = Render.staticTriangles(true)
+		for name, layer in pairs(Render.layers) do
+			local sub = Instance.new("Model")
+			sub.Name = name
+			for _, child in ipairs(layer.model:GetChildren()) do
+				if child:IsA("Humanoid") or child:IsA("Highlight") then
+					local c = child:Clone()
+					if c:IsA("Highlight") then
+						c.Adornee = sub
+					end
+					c.Parent = sub
+				end
+			end
+			local count = 0
+			-- parts: copies of the pieces as they are (cores - balls - included); mesh pages:
+			-- their triangles, two wedges each
+			for _, rec in ipairs(staticRecords()) do
+				for _, pl in pairs(rec.parts or {}) do
+					if pl.layer == layer then
+						for i = 1, #pl do
+							local c = pl[i]:Clone()
+							c.Archivable = true
+							c.Parent = sub
+							count += 1
+						end
+					end
+				end
+			end
+			for _, w in ipairs(bakedPieces(name)) do -- (a bake in use: its shadows come along)
+				local c = w:Clone()
+				if c then
+					c.Parent = sub
+					count += 1
+				end
+			end
+			do
+				local tris = byLayer[name] or {}
+				for t = 1, #tris - 2, 3 do
+					local w1, w2 = newPiece(layer, "w"), newPiece(layer, "w")
+					local placed = placeTriangle(w1, w2, tris[t], tris[t + 1], tris[t + 2])
+					for i = 1, Bulk.n do
+						Bulk.parts[i].CFrame = Bulk.cfs[i] -- (not in the workspace yet: one at a time)
+					end
+					Bulk.n = 0
+					if placed then
+						w1.Archivable, w2.Archivable = true, true
+						w1.Parent, w2.Parent = sub, sub
+						count += 2
+					end
+				end
+				table.clear(Bulk.parts)
+				table.clear(Bulk.cfs)
+			end
+			if count > 0 then
+				sub.Parent = model
+			end
+		end
+		-- which parts it has the shadows of (a part added later, or moved, gets live ones)
+		local keys, chunk, size = {}, 0, 0
+		local function flushKeys()
+			if #keys > 0 then
+				chunk += 1
+				local v = Instance.new("StringValue")
+				v.Name = "BakedParts"
+				v.Value = table.concat(keys, " ")
+				v.Parent = model
+				table.clear(keys)
+				size = 0
+			end
+		end
+		for _, rec in ipairs(staticRecords()) do
+			local key = Render.bakeKey(rec.owner.part)
+			keys[#keys + 1] = key
+			size += #key + 1
+			if size > 90000 then
+				flushKeys()
+			end
+		end
+		flushKeys()
+		model:SetAttribute(CONFIG.IgnoreAttribute, true)
+		model:SetAttribute("LightDirection", Light.dir)
+		model:SetAttribute("BakedRenderStyle", CONFIG.RenderStyle)
+		return model
+	end
+
+	-- A part, as a bake knows it: where it is and how big (to a twentieth of a stud).
+	function Render.bakeKey(part)
+		local p, s = part.Position, part.Size
+		return string.format("%d,%d,%d,%d,%d,%d", floor(p.X * 20 + 0.5), floor(p.Y * 20 + 0.5),
+			floor(p.Z * 20 + 0.5), floor(s.X * 20 + 0.5), floor(s.Y * 20 + 0.5), floor(s.Z * 20 + 0.5))
+	end
+
+	-- Baked shadows (CONFIG.UseBakedShadows): a "StencilShadowsBaked" model made by API.Bake and
+	-- saved into the place. While the light is where it was baked, the still shadows of the
+	-- parts it lists come from it - nothing to build for them - and its pieces sit in the live
+	-- shadow models (under the same Highlight: a character's shadow over them doesn't darken
+	-- twice). Any other time it's hidden. Each layer model inside is "home" (in the bake, as
+	-- saved), "live" (in the matching live layer) or "hidden" (nowhere).
+	local Baked = {roots = {}, where = {}, subs = {}, keys = {}, root = nil, active = false, checkedAt = -1}
+	Render.baked = Baked
+
+	function Baked.consider(inst)
+		if inst.Name == "StencilShadowsBaked" and inst:IsA("Model")
+			and typeof(inst:GetAttribute("LightDirection")) == "Vector3" then
+			Baked.roots[inst] = true
+		end
+	end
+
+	-- Is this part of a bake (a piece, its Highlight)? (Once in a live layer, Render.owns says so.)
+	function Baked.owns(inst)
+		for root in pairs(Baked.roots) do
+			if inst:IsDescendantOf(root) then
+				return true
+			end
+		end
+		return false
+	end
+
+	-- Does the bake have this part's still shadows?
+	function Baked.has(part)
+		local root = Baked.root
+		local set = root and Baked.keys[root]
+		if root and not set then
+			set = {}
+			for _, v in ipairs(root:GetChildren()) do
+				if v.Name == "BakedParts" and v:IsA("StringValue") then
+					for _, key in ipairs(string.split(v.Value, " ")) do
+						set[key] = true
+					end
+				end
+			end
+			Baked.keys[root] = set
+		end
+		return set ~= nil and set[Render.bakeKey(part)] == true
+	end
+
+	local function place(root, where)
+		if Baked.where[root] == where then
+			return
+		end
+		local list = Baked.subs[root]
+		if not list then
+			list = {}
+			for _, sub in ipairs(root:GetChildren()) do
+				if sub:IsA("Model") then
+					list[#list + 1] = sub
+				end
+			end
+			Baked.subs[root] = list
+		end
+		Baked.where[root] = where
+		for _, sub in ipairs(list) do
+			local layer = Render.layers[sub.Name]
+			local target = root
+			if where == "hidden" then
+				target = nil
+			elseif where == "live" and layer then
+				target = layer.model
+			end
+			for _, d in ipairs(sub:GetChildren()) do
+				if d:IsA("Highlight") then
+					d.Enabled = not (layer and target == layer.model) -- (the live layer's draws it)
+				end
+			end
+			if not pcall(function()
+				sub.Parent = target
+			end) then
+				pcall(sub.Destroy, sub) -- (the bake itself is gone: so are its shadows)
+			end
+		end
+	end
+	Baked.place = place
+
+	-- Which bake (if any) draws the still shadows now. Returns true when that changed: the
+	-- map's still shadows are built again (for the parts the bake has: empty).
+	function Baked.update(now, on)
+		if now - Baked.checkedAt < 0.25 or next(Baked.roots) == nil then
+			return false
+		end
+		Baked.checkedAt = now
+		local best, bestDot = nil, cos(rad(CONFIG.BakedLightAngle))
+		if on and CONFIG.UseBakedShadows and Light.valid then
+			for root in pairs(Baked.roots) do
+				local d = root:GetAttribute("LightDirection")
+				if root:IsDescendantOf(Workspace) and typeof(d) == "Vector3" and d.Magnitude > 0 then
+					local dot = d.Unit:Dot(Light.dir)
+					if dot >= bestDot then
+						best, bestDot = root, dot
+					end
+				end
+			end
+		end
+		for root in pairs(Baked.roots) do
+			if root == best then
+				place(root, root:GetAttribute("BakedRenderStyle") == CONFIG.RenderStyle and "live" or "home")
+			elseif root:IsDescendantOf(Workspace) then
+				place(root, "hidden")
+			else
+				-- (a map put away until its round goes with its shadows; it's picked up again when
+				-- it's back)
+				place(root, "home")
+				Baked.roots[root], Baked.where[root], Baked.subs[root], Baked.keys[root] = nil, nil, nil, nil
+			end
+		end
+		local changed = best ~= Baked.root
+		Baked.root, Baked.active = best, best ~= nil
+		return changed
+	end
+
+	-- Shadows switched off: a bake shown on its own goes too (one in a live layer goes with it).
+	function Baked.hide()
+		for root, where in pairs(Baked.where) do
+			if where == "home" and root:IsDescendantOf(Workspace) then
+				place(root, "hidden")
+			end
+		end
+		Baked.checkedAt = -1
+	end
+
+	-- Everything back the way the place had it.
+	function Baked.restore()
+		for root in pairs(Baked.roots) do
+			place(root, "home")
+		end
+		Baked.root, Baked.active = nil, false
 	end
 
 	function Render.destroyAll()
@@ -4519,6 +5060,88 @@ do
 	-- Blocky round parts (see blockyEllipsoid): each classic facet is dark or lit as a whole, so
 	-- the dark side ends in steps. A round ball's dark middle (everything up to the nearest lit
 	-- classic facet) is one ball-shaped part that pokes out of it a hair; facets do the rest.
+	-- Still blocks the part being built rests on or against (set by buildStaticCaster): a dark
+	-- side flat against one of them can't be seen, so it isn't drawn (the bottom of everything
+	-- standing on the ground, 28 pieces for a tree trunk drawn with parts).
+	local HIDE_CF, HIDE_H = {}, {}
+	local nHide = 0
+
+	-- Which of the boxes (cfs / half sizes) the face lies flat against or inside, if any.
+	local function faceInside(wf, cfs, hs, count)
+		local lf = wf.lf
+		local xs, ys, cnt = lf.xs, lf.ys, lf.count
+		local o = wf.o + wf.n * 0.03
+		local u, v = wf.u, wf.v
+		for b = 1, count do
+			local cf, h = cfs[b], hs[b]
+			local p = cf:PointToObjectSpace(o) -- (o: the middle of the face)
+			if abs(p.X) <= h.X and abs(p.Y) <= h.Y and abs(p.Z) <= h.Z then
+				local inside = true
+				for k = 1, cnt do
+					p = cf:PointToObjectSpace(o + u * xs[k] + v * ys[k])
+					if abs(p.X) > h.X or abs(p.Y) > h.Y or abs(p.Z) > h.Z then
+						inside = false
+						break
+					end
+				end
+				if inside then
+					return b
+				end
+			end
+		end
+		return nil
+	end
+
+	local function faceHidden(wf)
+		return faceInside(wf, HIDE_CF, HIDE_H, nHide) ~= nil
+	end
+
+	-- The faces of a still part that lie flat against (or inside) still blocks next to it - the
+	-- ends of walls that meet, the top of a part under another: nobody sees them, so no shadows
+	-- are drawn on them. Worked out once per part (until it or a block next to it changes).
+	local BX_CF, BX_H, BX_ST = {}, {}, {}
+	local NONE_HIDDEN = {}
+	local pad = 0.2
+	local function buriedFaces(r, rshape, faces)
+		if not CONFIG.HideBuriedFaces or rshape.kind == "round" or rshape.blocky or #faces > 12 then
+			return NONE_HIDDEN
+		end
+		local hid = r.hidFaces
+		if hid and hid.cf == r.cfVersion and hid.sv == r.shapeVersion then
+			return hid
+		end
+		-- its neighbours, from the light grid (its own box there, a little bigger)
+		local e = LightGrid.entries[r]
+		if not e or LightGrid.lightVersion ~= Light.version then
+			return NONE_HIDDEN
+		end
+		hid = {cf = r.cfVersion, sv = r.shapeVersion}
+		r.hidFaces = hid
+		local part = r.part
+		local found = LightGrid.query(e[1] - pad, e[2] + pad, e[3] - pad, e[4] + pad, e[5] - pad, e[6] + pad)
+		local n = 0
+		for _, pst in ipairs(found) do
+			local p = pst.part
+			if p ~= part and p.ClassName == "Part" and p.Shape == Enum.PartType.Block
+				and p.Transparency <= CONFIG.OpaqueThreshold and not pst.dynamic and not pst.dead then
+				n += 1
+				BX_CF[n], BX_H[n], BX_ST[n] = p.CFrame, p.Size * 0.5 + V3(0.01, 0.01, 0.01), pst
+			end
+		end
+		for f = 1, n > 0 and #faces or 0 do
+			local b = faceInside(faces[f], BX_CF, BX_H, n)
+			if b then
+				hid[f] = true
+				-- (that block moving or going shows the face again: see markDependentsDirty)
+				local pst = BX_ST[b]
+				pst.hides = pst.hides or setmetatable({}, {__mode = "k"})
+				pst.hides[r] = true
+			end
+		end
+		table.clear(BX_ST)
+		return hid
+	end
+
 	local function emitBlocky(state, shape, faces, rec)
 		local cf = state.part.CFrame
 		local dl = cf:VectorToObjectSpace(Light.dir)
@@ -4537,7 +5160,13 @@ do
 				end
 			end
 			local theta0 = nearest - rad(1)
-			if theta0 > rad(35) then
+			if fastMode then
+				-- (Performance "Fast": the core reaches the real edge of the dark side, smooth,
+				-- and no facets are drawn - one part instead of a few hundred)
+				-- (just past the edge: where the two balls meet they'd fight over the same pixels)
+				emitCore(cf * core.c, cf:VectorToWorldSpace(a), core.r, 1 - cos(rad(92)))
+				reach = pi
+			elseif theta0 > rad(35) then
 				emitCore(cf * core.c, cf:VectorToWorldSpace(a), core.r, 1 - cos(theta0))
 				reach = theta0 - CORE_EDGE
 			end
@@ -4552,7 +5181,7 @@ do
 					if not (reach and reach > lf.cr and lf.cd:Dot(a) > cos(reach - lf.cr)) then
 						emitFace(wf, lf.xs, lf.ys, lf.count, layer)
 					end
-				elseif wf.s < MIN_LIT and rec and not state.dynamic then
+				elseif wf.s < MIN_LIT and rec and not state.dynamic and reach ~= pi then
 					-- a lit classic facet where the real curve already turns from the light: shadows
 					-- can't be cast onto it, so look for something in the way of the light directly
 					if not filterSet then
@@ -4580,7 +5209,7 @@ do
 						end
 					end
 				end
-			elseif wf.s < MIN_LIT then
+			elseif wf.s < MIN_LIT and not (nHide > 0 and faceHidden(wf)) then
 				local grown = grownFace(lf, wf.lift)
 				emitFace(wf, grown.xs, grown.ys, grown.count, false)
 			end
@@ -4637,7 +5266,7 @@ do
 						end
 					end
 				end
-			elseif wf.s < MIN_LIT then
+			elseif wf.s < MIN_LIT and not (nHide > 0 and faceHidden(wf)) then
 				local grown = grownFace(lf, wf.lift)
 				emitFace(wf, grown.xs, grown.ys, grown.count, false)
 			end
@@ -4930,7 +5559,9 @@ do
 		Lamps.rec = rec
 		-- does anything here change with the level of detail? (round parts, meshes, terrain)
 		local lodDep = shape ~= nil and (shape.kind == "round" or shape.blocky == true or shape.tris ~= nil)
-		if shape and state.isCaster and Light.valid then
+		-- (a bake has this part's shadows, drawn as they'd be built now: nothing to do)
+		local baked = Render.baked.active and Render.baked.has(state.part)
+		if shape and state.isCaster and Light.valid and not baked then
 			local g = getGeom(state, shape, lod)
 			if g.hullCount >= 3 then
 				local touched = rec.receivers
@@ -4940,25 +5571,37 @@ do
 				end
 				local parts = LightGrid.query(g.minX - MARGIN, g.maxX + MARGIN, g.minY - MARGIN, g.maxY + MARGIN,
 					g.minZ - MARGIN, g.maxZ + CONFIG.MaxShadowLength)
+				nHide = 0
+				local box = state.part
+				local reach = box.Size.Magnitude * 0.5 + 0.1
 				for i = 1, #parts do
 					local r = parts[i]
 					if r and r ~= state and r.isReceiver and not r.dynamic then
+						local rp = r.part
+						if CONFIG.HideBuriedFaces and not r.tint and rp.ClassName == "Part" and rp.Shape == Enum.PartType.Block
+							and (rp.Position - box.Position).Magnitude < reach + rp.Size.Magnitude * 0.5 then
+							nHide += 1
+							HIDE_CF[nHide], HIDE_H[nHide] = rp.CFrame, rp.Size * 0.5 + V3(0.01, 0.01, 0.01)
+						end
 						local rshape = getShape(r, lod)
 						if rshape and (rshape.kind == "round" or rshape.blocky) then
 							lodDep = true
 						end
-						if rshape and rshape.faces then
+						-- (Performance "Fast": balls get no shadows on them - a hundred pieces or more
+						-- each - only their own dark side)
+						if rshape and rshape.faces and not (fastMode and (rshape.kind == "round" or rshape.cells)) then
 							local before = Out.nPoly
 							local faces = getWorldFaces(r, rshape)
+							local hid = buriedFaces(r, rshape, faces)
 							for f = 1, #faces do
 								local wf = faces[f]
-								if wf.s > MIN_LIT and lightOverlap(g, wf) then
+								if wf.s > MIN_LIT and not hid[f] and lightOverlap(g, wf) then
 									local from = Out.nPoly + 1
 									castOnFace(g, wf)
 									if DIRECT and Out.nPoly >= from then
-										local myId = state.id
+										local myId, myOrder = state.id, state.order
 										unstack(wf, from, r, function(c)
-											return c.id < myId
+											return c.order < myOrder or (c.order == myOrder and c.id < myId)
 										end, lod, rec)
 									end
 								end
@@ -4985,6 +5628,7 @@ do
 			if CONFIG.ShadeBackFaces and shape.shade and not state.tint and not state.glow then
 				emitBackFaces(state, shape, rec)
 			end
+			nHide = 0
 		end
 		Lamps.rec = nil
 		rec.lodDep = lodDep or coverLodDep
@@ -5046,9 +5690,11 @@ do
 						local rshape = getShape(r, lod)
 						if rshape and rshape.faces then
 							local faces = getWorldFaces(r, rshape)
+							local hid = buriedFaces(r, rshape, faces)
 							for f = 1, #faces do
 								local wf = faces[f]
-								if wf.s > MIN_LIT and not (pn and wf.n:Dot(pn) > 0.999 and abs(wf.o:Dot(pn) - pd) < 0.03) then
+								if wf.s > MIN_LIT and not hid[f]
+									and not (pn and wf.n:Dot(pn) > 0.999 and abs(wf.o:Dot(pn) - pd) < 0.03) then
 									local from = Out.nPoly + 1
 									for k = 1, ng do
 										local g = geoms[k]
@@ -5233,6 +5879,85 @@ do
 		end
 	end
 
+	-- LampBrightness / LampRange / LampColor: the game's lamps turned up, down or recolored by
+	-- the script (their own values are kept and put back when it's switched off). A lamp the game
+	-- changes itself (a flickering light) keeps getting the settings applied to its new values.
+	local own = setmetatable({}, {__mode = "k"})    -- light -> {Brightness, Range, Color}
+	local given = setmetatable({}, {__mode = "k"})  -- light -> the values the script gave it
+	local styling = false
+
+	local function controlled()
+		return CONFIG.LampBrightness ~= 1 or CONFIG.LampRange ~= 1 or CONFIG.LampColor ~= false
+	end
+
+	function Lamps.restyle(light, on)
+		if not controlled() or styling then
+			return
+		end
+		styling = true
+		pcall(function()
+			local mine, set = own[light], given[light]
+			if not mine then
+				mine = {light.Brightness, light.Range, light.Color}
+				own[light] = mine
+				connect(light.Changed, function()
+					if alive and given[light] and not styling then
+						Lamps.restyle(light, true)
+					end
+				end)
+			elseif set then
+				-- (anything that isn't what the script gave it was set by the game since)
+				if light.Brightness ~= set[1] then
+					mine[1] = light.Brightness
+				end
+				if light.Range ~= set[2] then
+					mine[2] = light.Range
+				end
+				if light.Color ~= set[3] then
+					mine[3] = light.Color
+				end
+			end
+			if on then
+				light.Brightness = mine[1] * CONFIG.LampBrightness
+				light.Range = math.clamp(mine[2] * CONFIG.LampRange, 0, CONFIG.MaxLampRange)
+				light.Color = typeof(CONFIG.LampColor) == "Color3" and CONFIG.LampColor or mine[3]
+				given[light] = {light.Brightness, light.Range, light.Color}
+			else
+				light.Brightness, light.Range, light.Color = mine[1], mine[2], mine[3]
+				given[light] = nil
+			end
+		end)
+		styling = false
+	end
+
+	function Lamps.restyleAll(on)
+		if not controlled() then
+			return
+		end
+		if on then
+			for _, d in ipairs(Workspace:GetDescendants()) do
+				if d:IsA("Light") then
+					Lamps.restyle(d, true)
+				end
+			end
+		else
+			for light in pairs(own) do
+				Lamps.restyle(light, false)
+			end
+		end
+	end
+
+	-- How bright a lamp's pool of light is drawn: its own brightness (with LampBrightness 0
+	-- Roblox's light is off, but the stencil system still lights things up there)
+	local function poolBrightness(light)
+		local mine = own[light]
+		if not mine then
+			return light.Brightness
+		end
+		local k = CONFIG.LampBrightness
+		return mine[1] * (k > 0 and k or 1)
+	end
+
 	-- Where a lamp is and how it shines, read from its instance (nil: it doesn't shine).
 	local function readLamp(lamp)
 		local light = lamp.inst
@@ -5240,7 +5965,8 @@ do
 			if light.Parent == nil or not light:IsDescendantOf(Workspace) then
 				return "gone"
 			end
-			if not light.Enabled or light.Brightness < 0.2 or light.Range < 0.5 then
+			local bright = poolBrightness(light)
+			if not light.Enabled or bright < 0.2 or light.Range < 0.5 then
 				return nil
 			end
 			local parent = light.Parent
@@ -5276,7 +6002,7 @@ do
 				-- a light with Shadows off lights things up without casting shadows (like in Roblox)
 				shadows = Lamps.lightShadows[light] == true or light.Shadows == true,
 				kind = kind, pos = cf.Position, dir = dir, corners = corners, part = part,
-				cosHalf = math.cos(math.rad(spread) * 0.5), range = light.Range, bright = light.Brightness,
+				cosHalf = math.cos(math.rad(spread) * 0.5), range = light.Range, bright = bright,
 				moving = part ~= nil and part:IsA("BasePart") and not part.Anchored,
 			}
 		end)
@@ -6250,7 +6976,7 @@ do
 		local h = Silhouette.holder
 		if h == nil or h.Parent == nil then
 			h = Instance.new("Model")
-			h.Name = SILHOUETTE_NAME
+			h.Name = NAMES.silhouettes
 			Render.keepPlain(h)
 			h.Parent = Workspace
 			Silhouette.holder = h
@@ -6277,7 +7003,7 @@ do
 		canvas.Transparency = 1
 		canvas.Size = V3(1, 1, THICK)
 		local gui = Instance.new("SurfaceGui")
-		gui.Name = SILHOUETTE_GUI
+		gui.Name = NAMES.silhouetteGui
 		gui.Face = Enum.NormalId.Front
 		gui.SizingMode = Enum.SurfaceGuiSizingMode.FixedSize
 		gui.CanvasSize = Vector2.new(256, 256)
@@ -6707,6 +7433,17 @@ do
 		if Lamps.active and not state.character and not state.dynamic then
 			Lamps.partMoved(state.part.Position)
 		end
+		-- faces of parts next to it it was hiding can be seen again
+		local hides = state.hides
+		if hides then
+			state.hides = nil
+			for n in pairs(hides) do
+				n.hidFaces = nil
+				if not n.dead and n.isReceiver and not n.dynamic then
+					queueUpstream(n)
+				end
+			end
+		end
 		local deps = state.dependents
 		if not deps then
 			return
@@ -6806,6 +7543,9 @@ do
 		local state = {
 			part = part,
 			id = nextStateId,
+			-- Direct style: where shadows overlap, the bigger part's stays whole and the smaller one's
+			-- is cut around it (fewer, simpler pieces). Fixed for good, so the order never changes.
+			order = -part.Size.Magnitude,
 			shapeVersion = 0,
 			cfVersion = 0,
 			castShadow = part.CastShadow,
@@ -6883,7 +7623,7 @@ do
 			local members = info.members
 			for i = #members, 1, -1 do
 				if members[i] == state then
-					tremove(members, i)
+					table.remove(members, i)
 					break
 				end
 			end
@@ -7057,10 +7797,36 @@ do
 				initialScanDone = true
 				return
 			end
-			if not states[part] and part:IsA("BasePart") and part.Parent ~= nil then
+			if not states[part] and part:IsA("BasePart") and part.Parent ~= nil
+				and not (next(Render.baked.roots) ~= nil and Render.baked.owns(part)) then
 				register(part)
-			elseif CONFIG.DynamicLights and part:IsA("Light") then
+				if CONFIG.AmbientZones then
+					Ambient.consider(part)
+				end
+				local st = states[part]
+				if stats.loaded and CONFIG.NewMapBoost and st and not st.character and part.Anchored then
+					-- lots of still parts arriving at once after the first load: a new map (the
+					-- next round's) is loading in - it loads like the first one did
+					local now = clock()
+					if now - stats.burstAt > CONFIG.NewMapSeconds then
+						stats.burstAt, stats.burst = now, 0
+					end
+					stats.burst += 1
+					if stats.burst >= CONFIG.NewMapParts then
+						stats.loaded = false
+						stats.loadStart = now
+						stats.newMaps += 1
+						stats.burst = 0
+						stats.counterReset = true -- (the loading counter starts over)
+					end
+				end
+			elseif part:IsA("Light") then
 				Lamps.track(part)
+				if enabled then
+					Lamps.restyle(part, true)
+				end
+			elseif part:IsA("Model") then
+				Render.baked.consider(part)
 			end
 			count += 1
 			if count % 200 == 0 and clock() > deadline then
@@ -7323,6 +8089,177 @@ do
 				end
 			end
 		end
+	end
+end
+
+----------------------------------------------------------------------------------------------------
+-- Ambient light, localized: Roblox has one ambient light for the whole game, so a dark room is as
+-- bright as the outdoors. While the camera is inside an ambient zone (AmbientZones) - or under a
+-- roof (IndoorAmbient) - the ambient light fades over to that place's own, and back outside.
+----------------------------------------------------------------------------------------------------
+do
+	local PROPS = {"Ambient", "OutdoorAmbient", "Brightness", "ExposureCompensation"}
+	local zones = setmetatable({}, {__mode = "k"})
+	local base = nil      -- the game's own values (kept up to date when the game changes them)
+	local given = nil     -- what the script set last (nil: it hasn't touched anything)
+	local current = nil
+	local target = nil
+	local fade = nil      -- {from = values, to = values, at = time}: the fade under way
+	local lastCheck = -1
+	local roofParams = RaycastParams.new()
+	roofParams.FilterType = Enum.RaycastFilterType.Exclude
+	local UP = {V3(0, 1, 0), V3(0.42, 0.9, 0), V3(-0.21, 0.9, 0.36), V3(-0.21, 0.9, -0.36)}
+
+	local function read()
+		local t = {}
+		for _, k in ipairs(PROPS) do
+			t[k] = Lighting[k]
+		end
+		return t
+	end
+
+	-- a part that came into the game: an ambient zone? (tagged ones: see Ambient.start)
+	function Ambient.consider(part)
+		if part:GetAttribute("AmbientZone") == true then
+			zones[part] = true
+		end
+	end
+
+	function Ambient.start()
+		if not CONFIG.AmbientZones then
+			return
+		end
+		pcall(function()
+			local tags = game:GetService("CollectionService")
+			for _, part in ipairs(tags:GetTagged("AmbientZone")) do
+				if part:IsA("BasePart") then
+					zones[part] = true
+				end
+			end
+			connect(tags:GetInstanceAddedSignal("AmbientZone"), function(part)
+				if part:IsA("BasePart") then
+					zones[part] = true
+				end
+			end)
+		end)
+	end
+
+	-- most of the sky above the camera hidden by something solid: indoors
+	local function underRoof(pos)
+		local skip = {}
+		for _, layer in pairs(Render.layers) do
+			skip[#skip + 1] = layer.model
+		end
+		local char = LocalPlayer and LocalPlayer.Character
+		if char then
+			skip[#skip + 1] = char
+		end
+		roofParams.FilterDescendantsInstances = skip
+		local hits = 0
+		for i = 1, #UP do
+			local hit = Workspace:Raycast(pos, UP[i] * CONFIG.IndoorRoofHeight, roofParams)
+			if hit and hit.Instance.Transparency < 0.5 then
+				hits += 1
+			end
+		end
+		return hits >= 3
+	end
+
+	local function zoneAt(pos)
+		local best, bestVol = nil, huge
+		for part in pairs(zones) do
+			if part.Parent == nil then
+				zones[part] = nil
+			else
+				local p, h = part.CFrame:PointToObjectSpace(pos), part.Size * 0.5
+				if abs(p.X) <= h.X and abs(p.Y) <= h.Y and abs(p.Z) <= h.Z then
+					local vol = h.X * h.Y * h.Z
+					if vol < bestVol then
+						best, bestVol = part, vol
+					end
+				end
+			end
+		end
+		return best
+	end
+
+	function Ambient.update(now, dt, camPos)
+		if not CONFIG.AmbientZones and typeof(CONFIG.IndoorAmbient) ~= "Color3" then
+			return
+		end
+		if given then
+			-- a value that isn't what the script set was changed by the game: its own value now
+			for _, k in ipairs(PROPS) do
+				local v = Lighting[k]
+				if v ~= given[k] then
+					base[k], current[k], given[k] = v, v, v
+				end
+			end
+		else
+			base = read()
+		end
+		if now - lastCheck > 0.25 then
+			lastCheck = now
+			target = nil
+			local zone = zoneAt(camPos)
+			if zone then
+				target = {}
+				for _, k in ipairs(PROPS) do
+					local v = zone:GetAttribute(k)
+					target[k] = typeof(v) == typeof(base[k]) and v or base[k]
+				end
+			elseif typeof(CONFIG.IndoorAmbient) == "Color3" and underRoof(camPos) then
+				local out = CONFIG.IndoorOutdoorAmbient
+				target = {Ambient = CONFIG.IndoorAmbient,
+					OutdoorAmbient = typeof(out) == "Color3" and out or CONFIG.IndoorAmbient,
+					Brightness = base.Brightness, ExposureCompensation = base.ExposureCompensation}
+			end
+		end
+		local want = target or base
+		if not given and not target then
+			return -- nothing to do: the game's own light, untouched
+		end
+		current = current or read()
+		local changed = fade == nil
+		for _, name in ipairs(PROPS) do
+			changed = changed or fade.to[name] ~= want[name]
+		end
+		if changed then
+			fade = {from = table.clone(current), to = table.clone(want), at = now}
+		end
+		-- over AmbientFadeTime seconds, easing in and out
+		local t = min(1, (now - fade.at) / max(CONFIG.AmbientFadeTime, 0.01))
+		t = t * t * (3 - 2 * t)
+		local same = true
+		for _, name in ipairs(PROPS) do
+			local a, b = fade.from[name], fade.to[name]
+			local v = b
+			if t < 1 and a ~= b then
+				v = typeof(a) == "Color3" and a:Lerp(b, t) or a + (b - a) * t
+			end
+			same = same and v == want[name]
+			if v ~= current[name] then
+				current[name] = v
+				pcall(function()
+					Lighting[name] = v
+				end)
+			end
+		end
+		given = read()
+		if same and not target then
+			given, current, fade = nil, nil, nil -- back to the game's own light: hands off again
+		end
+	end
+
+	function Ambient.restore()
+		if given and base then
+			for _, k in ipairs(PROPS) do
+				pcall(function()
+					Lighting[k] = base[k]
+				end)
+			end
+		end
+		given, current, target, fade = nil, nil, nil, nil
 	end
 end
 
@@ -7666,6 +8603,11 @@ do
 	end
 
 	function Diagnostics.showProgress(now)
+		if stats.counterReset then
+			-- a new map is loading in: the counter starts over
+			stats.counterReset = nil
+			counter.best, counter.bestAt, counter.dismissed = -1, 0, false
+		end
 		if counter.dismissed or now - counter.last < 0.4 then
 			return
 		end
@@ -7718,6 +8660,7 @@ end
 do
 	local staticQueue = {}
 	local staticHead = 1
+	local staticPassDone = true
 	local lastRefresh = -1
 	local lastTerrainCheck = -100
 	local lastCharacterRefresh = 0
@@ -7823,6 +8766,7 @@ do
 	end
 
 	local function buildStatic(st, lod)
+		stats.lastBuildAt = clock()
 		local built, failed = safeCall(buildStaticCaster, st, lod)
 		if failed then
 			-- (something unusual about this part: try again in a moment, not every frame, and give
@@ -8023,14 +8967,16 @@ do
 			-- standing still (a walking one's would trail behind), and not on phones (blocky there)
 			local silFloor = nil
 			local still = standingStill(info, now)
-			if CONFIG.ExactSilhouettes and CONFIG.CharacterShadows and silhouettes < CONFIG.MaxSilhouettes
+			-- (a pixelated shadow has no exact silhouette: it's pixels like the rest)
+			local silOn = CONFIG.ExactSilhouettes and CONFIG.ShadowShape ~= "Pixelated"
+			if silOn and CONFIG.CharacterShadows and silhouettes < CONFIG.MaxSilhouettes
 				and info.dist <= CONFIG.ReceiverDistance and (CONFIG.SilhouettesOnPhones or not touchOnly)
 				and (still or not CONFIG.SilhouetteOnlyWhenStill) then
 				silhouettes += 1
 				silFloor = safeCall(Silhouette.update, info, characterRoot(info))
 			else
 				Silhouette.hide(info)
-				info.silWhy = not CONFIG.ExactSilhouettes and "switched off"
+				info.silWhy = not silOn and "switched off"
 					or ((touchOnly and not CONFIG.SilhouettesOnPhones) and "not used on phones")
 					or (not still and "moving") or "too many / too far"
 			end
@@ -8158,31 +9104,37 @@ do
 	function step(dt, budgetMs, warm)
 		frameId += 1
 		local now = clock()
-		-- until the first load is complete, a bigger budget - as long as the game keeps running
-		-- smoothly (above about 30 fps). After that (walking into new areas of a big map) the
-		-- normal small one, so phones don't stutter.
-		-- (two minutes at most: something that can never be built mustn't keep the big budget on)
-		local firstLoad = not stats.loaded and now - (stats.loadStart or now) < 120
+		-- until the first load is complete, a bigger budget. After that (walking into new areas of
+		-- a big map) the normal small one, so phones don't stutter.
+		-- (two minutes - or, while shadows keep getting built, fifteen - at most: something that
+		-- can never be built mustn't keep the big budget on)
+		local since = now - (stats.loadStart or now)
+		local firstLoad = not stats.loaded and (since < 120 or (since < 900 and now - stats.lastBuildAt < 5))
 		RaySample.budget = warm and 40 or (firstLoad and 10 or 3)
 		local frameBudget = touchOnly and CONFIG.MobileFrameBudget or CONFIG.FrameBudget
 		local loadBudget = touchOnly and CONFIG.MobileLoadingBudget or CONFIG.LoadingBudget
 		local budget = frameBudget
 		if firstLoad then
-			-- (it grows while the game keeps running smoothly - up to twice the loading budget -
-			-- and drops back at once when frames slow down, so loading goes as fast as the device
-			-- allows without making it stutter)
+			-- it grows while the game keeps up (about 48 fps on a computer, 27 on a phone - phones
+			-- often run at 30 and used to get only the small budget) up to twice the loading budget,
+			-- and shrinks when it doesn't: loading goes as fast as the device allows
+			local smooth = stats.loadDt or dt
+			smooth += (min(dt, 0.25) - smooth) * 0.25
+			stats.loadDt = smooth
 			local b = stats.loadBudget or loadBudget
-			if dt < 1 / 50 then
+			if smooth < (touchOnly and 1 / 27 or 1 / 48) then
 				b = min(b + 0.5, loadBudget * 2)
-			elseif dt > 1 / 33 then
-				b = max(b - 2, frameBudget)
+			elseif smooth > (touchOnly and 1 / 21 or 1 / 36) then
+				b = max(b - 1.5, frameBudget)
 			end
 			stats.loadBudget = b
-			if dt < 1 / 30 then
-				budget = max(b, frameBudget)
-			end
+			budget = max(b, frameBudget)
 		end
 		budget = budgetMs or budget
+		-- a light that moves while the map's shadows are still being rebuilt waits for them (unless
+		-- it moved a lot); during the first load, until it's complete
+		Light.busy = (firstLoad or not staticPassDone)
+			and (firstLoad and CONFIG.LoadingLightAngle or CONFIG.RebuildLightAngle)
 		-- Roblox's own shadows stay off (a game script may keep switching them on)
 		if started and enabled and CONFIG.DisableRobloxShadows and now - (lastShadowCheck or 0) > 1 then
 			lastShadowCheck = now
@@ -8230,6 +9182,9 @@ do
 			terrainPresent = ok and cells > 0
 		end
 		local lightChanged = updateLight()
+		if Render.baked.update(now, enabled) then
+			rebuildRequested = true
+		end
 		if rebuildRequested then
 			rebuildRequested = false
 			Light.version += 1
@@ -8250,6 +9205,7 @@ do
 
 		local camera = Workspace.CurrentCamera
 		local camPos = camera and camera.CFrame.Position or ZERO
+		safeCall(Ambient.update, now, dt, camPos)
 		Lamps.refresh(now)
 		pollPhysics(now)
 		if newCharacter or now - lastCharacterRefresh > 0.5 then
@@ -8271,13 +9227,15 @@ do
 			lastRefresh = now
 			refreshChunks(camPos)
 		end
+		local gridReady = LightGrid.prepare(deadline)
 		processDynamic(camPos, now, deadline)
 		Render.updateCores(camPos)
 		local staticDone = false
-		if initialScanDone then
+		if initialScanDone and gridReady then
 			processUpstream(deadline)
 			staticDone = processStatic(deadline)
 		end
+		staticPassDone = staticDone
 		Render.flush(now)
 		stats.frameMs = (clock() - now) * 1000
 		return staticDone and urgentQ.head > urgentQ.tail and upstreamQ.head > upstreamQ.tail
@@ -8353,6 +9311,11 @@ local function setEnabled(on)
 	if started then -- before that, the start-up pause swaps the shadows over when it's done
 		applyRobloxShadows(on)
 	end
+	Lamps.restyleAll(on)
+	if not on then
+		Ambient.restore()
+		Render.baked.hide()
+	end
 end
 
 local API = {Config = CONFIG}
@@ -8375,8 +9338,11 @@ local function shutdown()
 		end
 	end
 	pcall(Silhouette.destroyAll)
+	pcall(Render.baked.restore) -- (before the live layers go: a bake's pieces may be in them)
 	pcall(Render.destroyAll)
 	pcall(Diagnostics.destroy)
+	pcall(Lamps.restyleAll, false)
+	pcall(Ambient.restore)
 	if CONFIG.DisableRobloxShadows then
 		pcall(function()
 			Lighting.GlobalShadows = savedGlobalShadows
@@ -8419,6 +9385,72 @@ function API.GetStats()
 	return table.clone(stats)
 end
 
+-- A copy of the map's still shadows as they are now, as plain parts in a "StencilShadowsBaked"
+-- model (with the Humanoid and Highlight the look needs). It goes into ReplicatedStorage (not
+-- drawn twice), or `parent`. Saved into the place's Workspace, it's used instead of building
+-- them - see UseBakedShadows - and it shows them on its own without this script.
+function API.Bake(parent)
+	local model = Render.bake()
+	if parent ~= false then
+		model.Parent = parent or game:GetService("ReplicatedStorage")
+	end
+	return model
+end
+
+-- The map's still shadows as a Wavefront .obj (for the 3D importer, or any 3D program): one
+-- object per shadow layer, in pieces of at most 10,000 triangles (the importer's limit is about
+-- 20,000 a mesh), both sides of each triangle (ExportBothSides). Copied to the clipboard where
+-- that's possible.
+-- Returns the text and the number of triangles.
+function API.ExportObj()
+	local lines, index, count = {}, {}, 0
+	local d = Light.dir
+	lines[1] = string.format("# Stencil shadows: the still shadows of %s, light direction %.4f %.4f %.4f",
+		tostring(game.Name), d.X, d.Y, d.Z)
+	local nv = 0
+	local function vert(p)
+		local key = string.format("%.3f %.3f %.3f", p.X, p.Y, p.Z)
+		local i = index[key]
+		if not i then
+			nv += 1
+			i = nv
+			index[key] = i
+			lines[#lines + 1] = "v " .. key
+		end
+		return i
+	end
+	local byLayer = Render.staticTriangles()
+	local names = {}
+	for name in pairs(byLayer) do
+		names[#names + 1] = name
+	end
+	table.sort(names)
+	for _, name in ipairs(names) do
+		local tris, part, inPart = byLayer[name], 0, 10000
+		for t = 1, #tris - 2, 3 do
+			if inPart >= 10000 then
+				part += 1
+				inPart = 0
+				lines[#lines + 1] = string.format("o %s_%d", name, part)
+			end
+			local a, b, c = vert(tris[t]), vert(tris[t + 1]), vert(tris[t + 2])
+			lines[#lines + 1] = string.format("f %d %d %d", a, b, c)
+			inPart += 1
+			if CONFIG.ExportBothSides then
+				lines[#lines + 1] = string.format("f %d %d %d", a, c, b)
+				inPart += 1
+			end
+			count += 1
+		end
+	end
+	local text = table.concat(lines, "\n") .. "\n"
+	local copy = setclipboard -- (an executor's; nil in Studio)
+	if type(copy) == "function" then
+		pcall(copy, text)
+	end
+	return text, count
+end
+
 function API.Destroy()
 	shutdown()
 end
@@ -8434,8 +9466,8 @@ local function onDescendantAdded(inst)
 	end
 	if inst:IsA("Light") then
 		quietLight(inst)
-		if CONFIG.DynamicLights then
-			qpush(addQ, inst)
+		if CONFIG.DynamicLights or CONFIG.LampBrightness ~= 1 or CONFIG.LampRange ~= 1 or CONFIG.LampColor ~= false then
+			qpush(addQ, inst) -- (a lamp, or one LampBrightness / LampRange / LampColor apply to)
 		end
 	elseif inst:IsA("BasePart") then
 		qpush(addQ, inst)
@@ -8448,6 +9480,8 @@ local function onDescendantAdded(inst)
 		if st then
 			onPartChanged(st, "Shape")
 		end
+	elseif inst:IsA("Model") then
+		Render.baked.consider(inst)
 	end
 end
 
@@ -8560,8 +9594,8 @@ local function mainLoop()
 		applyRobloxShadows(true)
 		Render.setVisible(Light.valid)
 	end
-	local loadStart, doneFrames = clock(), 0
-	stats.loadStart = loadStart
+	local doneFrames = 0
+	stats.loadStart = clock()
 	while alive do
 		local dt = RunService.Heartbeat:Wait()
 		if not alive then
@@ -8591,8 +9625,12 @@ local function mainLoop()
 			if doneFrames >= 30 then
 				stats.loaded = true
 				Diagnostics.hideCounter()
-				stats.loadSeconds = clock() - loadStart
-				if CONFIG.LoadingMessage then
+				stats.loadSeconds = clock() - stats.loadStart
+				if CONFIG.LoadingMessage and stats.newMaps > 0 then
+					local secs = math.max(1, math.floor(stats.loadSeconds + 0.5))
+					Diagnostics.notifyOnce("loaded" .. stats.newMaps,
+						string.format("Loading complete: the new map's shadows are ready (%d s).", secs), nil, true)
+				elseif CONFIG.LoadingMessage then
 					local secs = math.max(1, math.floor(stats.loadSeconds + 0.5))
 					local text = wholeMap
 						and string.format("Loading complete: the whole map's shadows are ready (%d s).", secs)
@@ -8605,6 +9643,77 @@ local function mainLoop()
 			doneFrames = 0
 		end
 	end
+end
+
+-- PreloadMaps: round-based games keep their maps out of the game (ReplicatedStorage, Lighting)
+-- and copy one in each round. Those are read ahead of time, a little every frame once the first
+-- load is done: their meshes' data are fetched and their round parts' shapes (the slowest to work
+-- out) made and kept, so a map copied in later builds its shadows sooner.
+local function startPreload()
+	if not CONFIG.PreloadMaps then
+		return
+	end
+	local keep, kept, meshes = {}, 0, 0
+	local function preload(part)
+		if not part:IsA("BasePart") or part:IsDescendantOf(Workspace) then
+			return
+		end
+		if part:IsA("MeshPart") then
+			if MeshData.allowed and meshes < 400 then
+				meshes += 1
+				MeshData.get(part.MeshContent)
+			end
+		elseif part:IsA("Part") and kept < 300 then
+			local mesh = part:FindFirstChildWhichIsA("DataModelMesh")
+			if mesh then
+				if MeshData.allowed and meshes < 400 and mesh:IsA("SpecialMesh") and mesh.MeshType == Enum.MeshType.FileMesh then
+					meshes += 1
+					MeshData.get(mesh.MeshContent)
+				end
+			elseif part.Shape == Enum.PartType.Ball or part.Shape == Enum.PartType.Cylinder then
+				for lod = 1, 2 do
+					local shape = part.Shape == Enum.PartType.Ball and Shapes.ball(part.Size, lod)
+						or Shapes.cylinderX(part.Size, lod)
+					if shape and not keep[shape] then
+						keep[shape] = true
+						kept += 1
+					end
+				end
+			end
+		end
+	end
+	task.spawn(function()
+		-- (after the first load: it mustn't slow that down)
+		local t0 = clock()
+		while alive and not stats.loaded and clock() - t0 < 60 do
+			task.wait(1)
+		end
+		for _, name in ipairs(CONFIG.PreloadFolders) do
+			local ok, folder = pcall(function()
+				return game:GetService(name)
+			end)
+			if alive and ok and folder then
+				connect(folder.DescendantAdded, function(d)
+					if alive then
+						pcall(preload, d)
+					end
+				end)
+				local list = folder:GetDescendants()
+				local frameStart = clock()
+				for i = 1, #list do
+					if not alive then
+						return
+					end
+					pcall(preload, list[i])
+					if clock() - frameStart > 0.001 then
+						task.wait()
+						frameStart = clock()
+					end
+				end
+			end
+		end
+		stats.preloaded = kept + meshes
+	end)
 end
 
 -- start
@@ -8623,6 +9732,7 @@ do
 end
 
 connect(Workspace.DescendantAdded, onDescendantAdded)
+Ambient.start()
 connect(Workspace.DescendantRemoving, onDescendantRemoving)
 connect(UserInputService.InputBegan, function(input, processed)
 	if processed or not alive then
@@ -8659,3 +9769,4 @@ _G.StencilShadows = API
 _G.__StencilShadowsCleanup = shutdown
 
 task.spawn(mainLoop)
+startPreload()

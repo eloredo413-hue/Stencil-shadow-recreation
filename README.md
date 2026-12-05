@@ -150,10 +150,34 @@ There are two scripts. They are the same script with one setting changed:
     later instead of being skipped for good.
   - Loading is fast: until the first load is complete, the script starts at 9 ms a frame
     (`LoadingBudget`; 6 ms on phones, `MobileLoadingBudget`) and grows that while the game keeps
-    running smoothly (above 50 fps), up to twice as much. It drops back at once when frames slow
-    down, and below 30 fps only the normal small budget is used. So a fast device loads as fast as
-    it can without stuttering. After that it goes back to a small budget (`FrameBudget`, 4.2 ms;
+    running smoothly (about 48 fps on a computer, 27 on a phone), up to twice as much. It shrinks
+    step by step when frames slow down (below about 36 fps, or 21 on a phone), down to the normal
+    budget, never below. The frame rate it goes by is smoothed over several frames, so one slow
+    frame doesn't throw it off. After that it goes back to a small budget (`FrameBudget`, 4.2 ms;
     `MobileFrameBudget`, 2.5 ms on phones), so walking into new areas of a big map doesn't stutter.
+  - **A turning sun doesn't start the load over.** In a game with a day/night cycle the sun moves
+    all the time, and every small move (`LightUpdateAngle`, 0.6 degrees) used to start the whole
+    map again: on a phone in a 1,800-part lobby the counter sat at "1 of 1,832 parts" for most of a
+    minute. Now, while the map is still loading, the light is only taken again once it has turned
+    25 degrees (`LoadingLightAngle`); after that, 8 degrees while a rebuild is still going
+    (`RebuildLightAngle`). Once everything is built it
+    follows the sun as closely as before.
+  - **Fewer pieces where nobody looks.** The faces of a block that lie flat against another block
+    (the ends of walls that meet, the top of a block under another) get no shadows drawn on them.
+    Overlapping shadows are cut against bigger parts' shadows first, so a big wall's shadow stays
+    whole and small things are cut instead (fewer pieces). In a test lobby of 1,835 parts on a
+    phone, the whole map now loads in about 5 seconds with 68,000 pieces; before, it had made
+    71,000 pieces by the time 1,093 parts were done.
+  - **Huge maps.** When the sun moves, every still part is filed again by where it's seen from the
+    sun. On a map of tens of thousands of parts that froze the game for a moment each time; it's
+    now done a slice at a time inside the frame's budget (moving characters' shadows carry on
+    meanwhile).
+  - **Round-based games.** Games that keep their maps in ReplicatedStorage or Lighting until a round
+    starts (`PreloadFolders`) get those maps' meshes read and their round parts' shapes worked out
+    ahead of time, in the background after the first load (`PreloadMaps`), so a new map's shadows
+    build fast. When a new map arrives (`NewMapParts`, 150 still parts within `NewMapSeconds`, 3, after the
+    first load), it loads like the first one did: the loading budget, the counter starting over,
+    and its own notice ("Loading complete: the new map's shadows are ready", `NewMapBoost`).
   - Shadow pieces in parts mode are made by cloning one ready-made piece (one call instead of a
     dozen property changes each) and are moved into place all at once with `BulkMoveTo`.
   - Each shadow only looks at the parts actually in its way. Seen along the sunlight, a part can
@@ -162,6 +186,30 @@ There are two scripts. They are the same script with one setting changed:
     every part in a box reaching 600 studs toward the sun; seen from the side that box covers most
     of a map, so Roblox tested nearly every part each time. In a test town of 800 parts loading is
     about 3.5 times faster, with exactly the same shadows.)
+- **Phones and slower devices (`Performance`).** On a phone or tablet drawing with parts (no
+  EditableMesh), every piece of shadow is a part, so `Performance = "Auto"` switches to `"Fast"`
+  there: a ball's dark side is one smooth piece instead of a few hundred facets (a tree top costs
+  40 parts instead of 300), balls take no shadows on them, and round shadows have fewer sides.
+  Computers and games with EditableMesh keep `"Quality"`. Either can be forced.
+- **Pixelated shadows.** `ShadowShape = "Pixelated"` draws every shadow as square pixels on a world
+  grid (`PixelSize` studs), like a low-resolution shadow map. The exact silhouette is off then, so
+  players' shadows are pixels like the rest.
+- **Lamps controlled by the script.** `LampBrightness` and `LampRange` multiply every lamp's
+  Brightness and Range, and `LampColor` (a Color3) recolors them all, including lamps added later
+  and lamps the game changes itself (a flickering light keeps the setting on its new values).
+  Switching the shadows off, or removing the script, puts every lamp back. With
+  `LampBrightness = 0` Roblox's own lamp light is off and, in the 2013 edition, only the stencil
+  system's pools of light show. `LightFade` is the faded edge of those pools.
+- **Localized ambient light.** Roblox has one ambient light for the whole game, so a dark room is as
+  bright as outdoors. Put a part (usually invisible, `CanCollide` off) over a room and give it the
+  attribute `AmbientZone = true` (or the CollectionService tag `AmbientZone`), plus any of the
+  attributes `Ambient`, `OutdoorAmbient` (Color3), `Brightness`, `ExposureCompensation` (numbers).
+  While the camera is inside it, the lighting fades over to those values in `AmbientFadeTime`
+  seconds, and back outside (the smallest zone wins where they overlap). `IndoorAmbient` (a Color3)
+  does it without zones: it's used whenever there's a roof over the camera. The game's own values
+  are kept up to date if the game changes them, and come back when the shadows are switched off.
+- **Baked shadows.** The map's still shadows can be saved into the place, so they don't have to be
+  built every time (see [Baking shadows](#baking-shadows)).
 - **Building tools work.** Parts spawned, cloned, dragged, resized or deleted (BTools, F3X, scripts)
   get their shadows updated by the next frame.
 - **Works next to retro texture scripts.** Stud scripts (like the "Fast Textures" addon for the
@@ -242,16 +290,69 @@ All settings are in the `CONFIG` table at the top of the script.
 | `Backend` | `"Auto"` | `"EditableMesh"`, `"Parts"`, or automatic. |
 | `FrameBudget` | `4.2` | Milliseconds of shadow work per frame. |
 | `MobileFrameBudget` | `2.5` | The same on phones and tablets. |
-| `LoadingBudget` | `9` | Milliseconds of work per frame until the first load is complete; grows up to twice this while the game runs above 50 fps (the normal budget below 30 fps). |
+| `LoadingBudget` | `9` | Milliseconds of work per frame until the first load is complete; grows up to twice this while the game runs smoothly, shrinks toward the normal budget when it doesn't. |
 | `MobileLoadingBudget` | `6` | The same on phones and tablets. |
+| `LoadingLightAngle` | `25` | While the map first loads, degrees the sun must turn before the load starts over. |
+| `RebuildLightAngle` | `8` | The same while a later rebuild is still going (`LightUpdateAngle`, 0.6, otherwise). |
+| `HideBuriedFaces` | `true` | No shadows on faces lying flat against other blocks (wall ends, a block's top under another). |
+| `Performance` | `"Auto"` | `"Fast"`: far fewer shadow pieces (balls' dark sides as one piece, no shadows on balls). `"Quality"`: everything. `"Auto"`: Fast on phones and tablets drawing with parts. |
+| `ShadowShape` | `"Smooth"` | `"Pixelated"`: shadows made of square pixels on a world grid. |
+| `PixelSize` | `1` | Pixel size in studs for `"Pixelated"`. |
+| `LampBrightness` | `1` | Every lamp's Brightness times this (put back when switched off). |
+| `LampRange` | `1` | Every lamp's Range times this (at most 60). |
+| `LampColor` | `false` | A Color3 for every lamp (`false`: their own colors). |
+| `MaxLampRange` | `60` | `LampRange` never takes a lamp past this. |
+| `AmbientZones` | `true` | Parts with the attribute or tag `AmbientZone` set the ambient light while the camera is inside. |
+| `IndoorAmbient` | `false` | A Color3: the ambient light whenever there's a roof over the camera. |
+| `IndoorOutdoorAmbient` | `false` | The outdoor ambient there (`false`: the same as `IndoorAmbient`). |
+| `IndoorRoofHeight` | `120` | How far above the camera a roof can be for `IndoorAmbient`. |
+| `AmbientFadeTime` | `0.8` | Seconds the ambient light takes to change over. |
+| `PreloadMaps` | `true` | Read the meshes of maps kept in `PreloadFolders` ahead of time. |
+| `PreloadFolders` | `{"ReplicatedStorage", "Lighting"}` | Where round-based games keep their maps. |
+| `NewMapBoost` | `true` | A new map arriving after the first load loads like the first one (budget, counter, notice). |
+| `NewMapParts` | `150` | Still parts arriving within `NewMapSeconds` that count as a new map. |
+| `NewMapSeconds` | `3` | The time window for `NewMapParts`, in seconds. |
+| `UseBakedShadows` | `true` | Use a baked shadows model in the Workspace while the sun is where it was baked... |
+| `BakedLightAngle` | `1.5` | ...within this many degrees. |
+| `ExportBothSides` | `true` | `ExportObj` writes each triangle facing both ways. |
 | `IgnoreAttribute` | `"NoStencilShadow"` | Set this attribute to `true` on a part or model to leave it out. |
 | `ShowDiagnostics` | `false` | A small box in the corner says what the script sees (to screenshot when something looks wrong). |
 
 On phones, lower `MobileFrameBudget` or `PartsShadowDistance` if the game still feels heavy.
 
 Other scripts can control it through `_G.StencilShadows`: `SetEnabled(bool)`, `Toggle()`,
-`IsEnabled()`, `Rebuild()`, `GetStats()` and `Destroy()`. `GetStats().backend` says whether shadows
-are drawn with `"EditableMesh"` or `"Parts"`, and `GetStats().wholeMap` whether the whole map is kept.
+`IsEnabled()`, `Rebuild()`, `GetStats()`, `Bake(parent)`, `ExportObj()` and `Destroy()`.
+`GetStats().backend` says whether shadows are drawn with `"EditableMesh"` or `"Parts"`,
+`GetStats().wholeMap` whether the whole map is kept, and `GetStats().detail` whether it runs at
+`"Fast"` or `"Quality"`.
+
+## Baking shadows
+
+A map whose sun doesn't move can have its still shadows saved into the place: no building them
+when players join, and they show even without the script. (Moving things, characters and anything
+added later still get live shadows.)
+
+1. In Studio, press **Play** and wait for "Loading complete".
+2. In the command bar (switch it to the client side), run `_G.StencilShadows.Bake()`. A model named
+   `StencilShadowsBaked` appears in **ReplicatedStorage**. It holds every still shadow as plain
+   parts, one model per shadow layer, each with the Humanoid and Highlight the look needs already
+   set up. It also notes the sun's direction and which parts it has the shadows of.
+3. Copy it, press **Stop**, and paste it into the **Workspace**. Publish.
+
+With the script running and `UseBakedShadows` on, the bake is used while the sun is within 1.5
+degrees (`BakedLightAngle`) of where it was baked: nothing is built for the parts it has, and its pieces are drawn
+under the same Highlight as the live shadows (so a player's shadow over them doesn't get darker in
+the Highlight style). If the sun moves away (or `UseBakedShadows` is off), the bake is hidden and
+the shadows are built live as usual; when the sun comes back, the bake is used again. A part that
+moved, or was added after baking, gets live shadows; bake again after changing the map. (Bake
+with the same `RenderStyle` the game uses: a bake made in another style is shown on its own.)
+
+`_G.StencilShadows.ExportObj()` gives the same shadows as a Wavefront `.obj` file's text (one object
+per shadow layer, at most 10,000 triangles each, both sides of every triangle unless `ExportBothSides` is off), and copies it to the
+clipboard where that's possible (executors with `setclipboard`). Save it as a `.obj` file to bring
+it into Studio's 3D importer or any 3D program. Imported meshes need a shadow look of their own:
+put them in a model with a Humanoid and a Highlight (as in a baked model), or give them a dark
+transparent material.
 
 ## How it works
 
@@ -365,7 +466,7 @@ What that means inside a building:
 The script was run unmodified in a simulated Roblox runtime: a Luau interpreter plus mocked engine
 APIs whose property and method checks follow Roblox's API dump.
 
-The 95 scenarios compare the shadow triangles it draws against independently computed projections.
+The 104 scenarios compare the shadow triangles it draws against independently computed projections.
 They cover:
 
 - Every shape, clipping, parts sunk into the floor, shadows falling 450 studs.
@@ -409,6 +510,14 @@ They cover:
 - A blocky player whose limbs have box meshes casting boxes, whether the meshes can be traced or
   not, and a package limb that only traces as a box casting a rounded stand-in.
 - Walking around a kept map: only shadows that depend on the level of detail are rebuilt.
+- A sun that keeps turning while a map loads (it used to never finish), phones in parts mode using
+  far fewer pieces (`Performance`), no shadows on faces buried against other blocks, pixelated
+  shadows lying on their grid at about the smooth shadow's size, lamps' brightness, range and
+  color set and put back (lamps added later too), an ambient zone fading in and back out, the next
+  round's map loading with its own notice, a huge map filed again a slice at a time with the same
+  shadows, and baking: the model's layers with their Humanoid and Highlight, the `.obj` export,
+  the bake used under the live Highlight with nothing built for its parts, hidden while the sun is
+  elsewhere, used again when it returns, and put back when the script stops.
 - No pause by default (shadows and Roblox's shadows switched off from the first frames), Roblox's
   shadows switched back off within a second when a script sneaks them on, floors with `CanQuery`
   off taking shadows, ForceField and locally hidden parts casting nothing, the silhouette coming
