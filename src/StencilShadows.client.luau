@@ -8923,7 +8923,7 @@ do
 		return now - info.stillSince >= 0.35
 	end
 
-	local function processDynamic(camPos, now, deadline)
+	local function processDynamic(camPos, now, deadline, loading)
 		-- characters: the local player first, then the nearest
 		local nc = 0
 		for model, info in pairs(characters) do
@@ -8958,8 +8958,9 @@ do
 			local info = CHAR_LIST[i]
 			local lod = info.dist < CONFIG.NearDetail and 1 or 2
 			-- (you and the nearest other player are redrawn every frame, so their shadows never
-			-- trail behind them; the rest when there's time)
-			local inBudget = i <= 2 or clock() < deadline
+			-- trail behind them; the rest when there's time. While the map loads, only you: other
+			-- players walking around mustn't hold it up)
+			local inBudget = i <= (loading and 1 or 2) or clock() < deadline
 			-- a character standing perfectly still keeps its shadows (animated ones always move)
 			local moved = characterMoved(info)
 			-- its exact silhouette on the floor, when that fits (the polygons then skip that floor).
@@ -8995,7 +8996,11 @@ do
 				dropRecord(info.casterRec)
 				info.casterRec = nil
 			end
-			local recvOk = receiving < CONFIG.MaxCharacterReceivers and info.dist <= CONFIG.ReceiverDistance
+			-- (the shadows landing on players wait until the map has loaded - they cost more than
+			-- the rest of a walking player put together; meanwhile a part in a shadow is darkened
+			-- whole, as for a player further away)
+			local recvOk = not loading and receiving < CONFIG.MaxCharacterReceivers
+				and info.dist <= CONFIG.ReceiverDistance
 			if recvOk then
 				receiving += 1
 				local rec = info.recvRec
@@ -9228,12 +9233,15 @@ do
 			refreshChunks(camPos)
 		end
 		local gridReady = LightGrid.prepare(deadline)
-		processDynamic(camPos, now, deadline)
+		processDynamic(camPos, now, deadline, firstLoad)
 		Render.updateCores(camPos)
 		local staticDone = false
 		if initialScanDone and gridReady then
-			processUpstream(deadline)
-			staticDone = processStatic(deadline)
+			-- the map always gets its share of the frame, however long the players took (a
+			-- detailed avatar walking about on a phone used to stop loading altogether)
+			local mapDeadline = max(deadline, clock() + budget * (firstLoad and 0.6 or 0.3) / 1000)
+			processUpstream(mapDeadline)
+			staticDone = processStatic(mapDeadline)
 		end
 		staticPassDone = staticDone
 		Render.flush(now)
@@ -9753,7 +9761,20 @@ connect(Lighting:GetPropertyChangedSignal("GlobalShadows"), function()
 	end
 end)
 if typeof(script) == "Instance" then
-	connect(script.Destroying, shutdown)
+	-- switched off with its script only where that is the game's own copy, which stays put
+	-- (PlayerScripts, ReplicatedFirst). An executor's copy - or one in the character or the GUI -
+	-- can be thrown away on a respawn or an avatar change while the shadows should go on (a new
+	-- copy that starts takes over from this one by itself)
+	local owned = false
+	pcall(function()
+		local lp = Players.LocalPlayer
+		local ps = lp and lp:FindFirstChildOfClass("PlayerScripts")
+		owned = (ps ~= nil and script:IsDescendantOf(ps))
+			or script:IsDescendantOf(game:GetService("ReplicatedFirst"))
+	end)
+	if owned then
+		connect(script.Destroying, shutdown)
+	end
 end
 
 -- Every descendant goes into the queue as-is; filtering happens in the time-budgeted loader, so

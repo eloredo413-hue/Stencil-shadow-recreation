@@ -21,6 +21,12 @@ There are two scripts. They are the same script with one setting changed:
    shadows with thin parts instead, which works but costs more, so its default range is shorter.
 3. Play. Press **9** to switch between Roblox's shadows and the stencil shadows.
 
+The script switches itself off when its LocalScript is destroyed, but only where that's the game's
+own copy (in PlayerScripts or ReplicatedFirst). A copy run by an executor, or one in the character
+or the GUI, can be thrown away on a respawn or an avatar change, and the shadows carry on; a new
+copy that starts takes over from the old one. `_G.StencilShadows.Destroy()` switches it off from
+anywhere.
+
 ## What it does
 
 - **Every opaque part casts**: blocks, wedges, corner wedges, balls, cylinders, capsules, special
@@ -162,6 +168,13 @@ There are two scripts. They are the same script with one setting changed:
     25 degrees (`LoadingLightAngle`); after that, 8 degrees while a rebuild is still going
     (`RebuildLightAngle`). Once everything is built it
     follows the sun as closely as before.
+  - **Players walking about don't hold the map up.** Your own shadow and the nearest player's are
+    redrawn every frame they move. On a phone with a detailed avatar (a jacket, hair, glasses) that
+    took the whole frame, so the counter stood still for as long as you walked. Now the map always
+    gets a share of each frame (60% of the budget while loading, 30% after) however long the players
+    took. While the map loads, only your own shadow is redrawn every frame (other players' when
+    there's time), and the shadows that land *on* players come once it's done; until then a part of
+    a player standing in a shadow is darkened whole, as for players further away.
   - **Fewer pieces where nobody looks.** The faces of a block that lie flat against another block
     (the ends of walls that meet, the top of a block under another) get no shadows drawn on them.
     Overlapping shadows are cut against bigger parts' shadows first, so a big wall's shadow stays
