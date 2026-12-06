@@ -5,17 +5,21 @@ built the way the [real-time stencil shadow system on the DevForum](https://devf
 describes it. Shadows are exact polygons pushed along the sunlight onto every surface behind a part,
 and overlapping shadows never get darker than a single shadow.
 
-There are two scripts. They are the same script with one setting changed:
+There is one script, [`src/StencilShadows.client.luau`](src/StencilShadows.client.luau). Two
+settings at the top of it choose the look:
 
-| Script | What it's like |
+| Setting | What it's like |
 | --- | --- |
-| [`src/StencilShadows.client.luau`](src/StencilShadows.client.luau) | **Classic** (2008 to early 2013). Only the sun and moon matter. Lamps are dimmed by shadows like everything else, as in the old engine. |
-| [`src/StencilShadows2013.client.luau`](src/StencilShadows2013.client.luau) | **2013 edition.** PointLights arrived in March 2013 and stencil shadows stayed until early 2014. Lamps (PointLight, SpotLight, SurfaceLight) light up the shadows where they shine, with a softer ring around the light. Things standing in the light of a lamp whose `Shadows` is on still cast a shadow from the lamp there. (`DynamicLights = true`.) |
+| `Edition = 2008` (default) | **Classic** (2008 to early 2013). Only the sun and moon matter. Lamps are dimmed by shadows like everything else, as in the old engine. |
+| `Edition = 2013` | **2013.** PointLights arrived in March 2013 and stencil shadows stayed until early 2014. Lamps (PointLight, SpotLight, SurfaceLight) light up the shadows where they shine, with a softer ring around the light. Things standing in the light of a lamp whose `Shadows` is on still cast a shadow from the lamp there. |
+| `DynamicShadows = true` | **The later versions' look, with either edition.** Roblox draws the map's shadows itself, and players keep their stencil shadows. See [Dynamic shadows](#dynamic-shadows). |
+
+(The separate 2013 script is gone: set `Edition = 2013` in this one instead.)
 
 ## Setup
 
-1. In Studio, add a **LocalScript** to `StarterPlayer > StarterPlayerScripts` and paste one of the
-   scripts in.
+1. In Studio, add a **LocalScript** to `StarterPlayer > StarterPlayerScripts` and paste the script
+   in. Pick `Edition` and `DynamicShadows` at the top of `CONFIG`.
 2. Recommended: open **Game Settings > Security** and turn on **Allow Mesh / Image APIs**. Roblox
    blocks EditableMesh in published games unless this is on. Without it, the script draws the same
    shadows with thin parts instead, which works but costs more, so its default range is shorter.
@@ -76,6 +80,14 @@ anywhere.
     and the floor silhouette's copies are then made afresh. A limb whose mesh was swapped after it
     arrived is judged by its new mesh alone; the player's avatar saying it's a package no longer
     counts, so a package made blocky casts a blocky shadow.
+  - **Physics scripts.** Some scripts move your body while the frame is being drawn. The "2006
+    Physics" script tips the body over on a landing, sinks or dips it on its root joint, and moves
+    you along trusses, all in RenderStepped. Just before each frame is drawn, your own shadow is
+    redrawn if anything moved it since the frame's main pass, so it's under you in that same frame
+    instead of one behind. The floor silhouette waits until the body itself is still, not only its
+    root part. Shadow pieces can't be touched, stood on, climbed or hit by raycasts (`CanCollide`,
+    `CanTouch` and `CanQuery` are off), so a physics script's ground and climbing checks never see
+    them.
 - **Players have dark sides, and shadows land on them too.** Every visible part of an avatar gets
   its dark side from a copy of itself, about one part each, that just follows it. (In-game, the
   flat dark pieces drawn on avatars before didn't show at all, so the head and body looked
@@ -269,18 +281,46 @@ anywhere.
   shadow is the exact silhouette (and if not, why not), the number of Highlights in the game, and
   the last error. A screenshot of it shows what's going on.
 
+## Dynamic shadows
+
+`DynamicShadows = true` gives the look of the versions after 2013. Roblox's own shadows
+(`Lighting.GlobalShadows`) stay on and draw everything except characters. That covers the map,
+moving parts, vehicles, and lamps' shadows (lamps keep their `Shadows`). Characters (players, and
+NPCs with a Humanoid) keep their stencil shadow: their real outlines, and on a computer the exact
+silhouette while standing still. It works with both editions.
+
+- **No double shadows of players.** Roblox's shadow of a character is switched off on your screen
+  only (its parts' `CastShadow`) while it has a stencil shadow. It comes back for characters out of
+  range (`DynamicDistance`, `MaxCharacters`), when you press 9, and when the script stops. Each
+  part's own setting is kept, so a part the game gave no shadow casts none, and a game switching
+  one on is followed.
+- **No darker patch inside the map's shadow.** The script still knows where every map part is, so a
+  player's stencil shadow isn't drawn where the map's shadow already lies, in both styles.
+  Roblox's shadows are softer and depend on the game's lighting technology, so the edges may not
+  meet exactly. (The Voxel technology's shadows are blocky.)
+- **Nothing is built for the map,** so loading is quick.
+- **Avatars are lit by Roblox.** There are no dark-side copies, and the map's shadows on players
+  are Roblox's. Another player's stencil shadow can still land on you.
+- **With `Edition = 2013`,** lamps light up players' stencil shadows; Roblox draws lamps' shadows of
+  everything.
+- **A game with its shadows off** gets the same notice as always. Yes switches Roblox's shadows on
+  for the map too; the game's setting comes back when the script stops. If the game switches its
+  shadows off later, the stencil shadows go too.
+- Baked shadows aren't used.
+
 ## Settings
 
 All settings are in the `CONFIG` table at the top of the script.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
+| `Edition` | `2008` | `2008`: the classic look. `2013`: lamps light up the shadows and cast their own there. |
+| `DynamicShadows` | `false` | Roblox's own shadows for the map, stencil shadows for players (see [Dynamic shadows](#dynamic-shadows)). |
 | `RenderStyle` | `"Direct"` | `"Direct"`: see-through geometry with smooth edges, overlaps cut apart. `"Highlight"`: merged by one Highlight (jagged edges on phones; balls cost fewer parts). |
 | `ShadowTransparency` | `0.6` | Shadow darkness with the Highlight style. Lower is darker. |
 | `DirectTransparency` | `0.62` | Shadow darkness with the Direct style. |
 | `ShadowColor` | black | Shadow color. |
 | `RoundShading` | `"Blocky"` | Dark sides of balls and cylinders. `"Blocky"`: in steps, like the old engine. `"Smooth"`: along the real curve. `false`: Roblox's own shading. |
-| `DynamicLights` | `false` (`true` in the 2013 edition) | Lamps light up shadows and cast their own there. |
 | `LightPoolSize` | `0.6` | How much of a lamp's Range takes the shadow away fully. |
 | `LightFade` | `true` | A ring at half darkness around each pool of light. |
 | `LoadPause` | `false` | Freeze at the start until nearby shadows are built (off: it made joining laggy). |
@@ -473,10 +513,12 @@ What that means inside a building:
     still doesn't draw, the whole-character Highlight still covers it in shade.
 - **Lamps (2013 edition).** Only still parts cast shadows from lamps (not players), and only lamps
   whose `Shadows` was on. A lamp's pool is a disc or cone with one softer ring, not Roblox's exact
-  falloff. Lamps' own Roblox shadows are switched off, since these replace them.
+  falloff. Lamps' own Roblox shadows are switched off, since these replace them (not with
+  `DynamicShadows`, where Roblox draws them).
 - **Following the game's shadows.** Only the game's setting when the script starts, or switching
   shadows on later, is seen: a game that switches its shadows off later (say at night) keeps the
-  stencil shadows, because the script keeps Roblox's own off already.
+  stencil shadows, because the script keeps Roblox's own off already. (With `DynamicShadows` the
+  game's setting is followed all along.)
 - **Not tested in Roblox itself.** The requester tests each version in a real game on a phone. The
   fixes in this version were checked with the Luau parser, linter and simulation suite below, on a
   rebuilt copy of the requester's avatar (R15 blocky body, classic head, spiky hair, sunglasses,
@@ -487,7 +529,7 @@ What that means inside a building:
 The script was run unmodified in a simulated Roblox runtime: a Luau interpreter plus mocked engine
 APIs whose property and method checks follow Roblox's API dump.
 
-The 107 scenarios compare the shadow triangles it draws against independently computed projections.
+The 113 scenarios compare the shadow triangles it draws against independently computed projections.
 They cover:
 
 - Every shape, clipping, parts sunk into the floor, shadows falling 450 studs.
@@ -513,7 +555,7 @@ They cover:
   0.001-stud pieces; balls with their ball-shaped middle.
 - Lamps in the 2013 edition (lit pool, softer ring, a crate's shadow from the lamp, switching off,
   spot and surface lights lighting only their cone, a player in a lamp's light, a light with
-  `Shadows` off lighting things up without casting shadows), the classic script ignoring them, and
+  `Shadows` off lighting things up without casting shadows), the classic edition ignoring them, and
   lamps' own Roblox shadows switched off and back on with key 9.
 - A game with its own shadows off getting none, with the notice's exact words (and getting them
   once it switches them on), and the diagnostics box.
@@ -525,6 +567,13 @@ They cover:
   notice said exactly once, and a map too big for that saying so; the loading counter counting up,
   hiding with its button, and going once loading is complete.
 - The no-shadows notice's Yes and No buttons.
+- A physics script moving your body while the frame is drawn: the shadow is under the body that
+  same frame, and the silhouette waits for the body, not only its root, to be still.
+- `DynamicShadows`, with both styles and both backends: Roblox's shadows left on for the map, moving
+  parts and lamps, and only characters casting stencil shadows. Roblox's shadow of them is switched
+  off, then put back out of range, with key 9 and on Destroy. A part's own `CastShadow` is kept, a
+  player's shadow isn't drawn inside the map's, and a game with its shadows off is handled. With
+  the 2013 edition, a lamp lights up a player's stencil shadow.
 - Loading a town of 800 parts without a single box query (the light-space grid).
 - A stud script's textures kept off the shadows, and an "all SmoothPlastic" script unable to change
   the shadows' material.

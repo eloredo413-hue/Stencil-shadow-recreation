@@ -5,6 +5,9 @@
 	============================================================================================
 	 Setup: put this in a LocalScript in StarterPlayer > StarterPlayerScripts.
 	        Press 9 to switch between Roblox's shadows and the stencil shadows.
+	        Pick the look at the top of CONFIG: Edition 2008 (the classic look: only the sun and
+	        moon) or 2013 (lamps light up the shadows too), and DynamicShadows (Roblox's own
+	        shadows for the map, as in later versions, while players keep stencil shadows).
 
 	 How it works (the same approach as the "real-time stencil shadow system" on the DevForum):
 
@@ -29,9 +32,12 @@
 	   block that reaches out of a body block's dark sides, and copies of heads (in the old head's
 	   facet steps), hair and meshes pushed away from the light; a character fully in shade is
 	   darkened by one Highlight.
-	 * Shadows follow the sun, and the moon at night. In the 2013 edition (DynamicLights) lamps
+	 * Shadows follow the sun, and the moon at night. In the 2013 edition (Edition = 2013) lamps
 	   light up shadows where they shine and cast stencil shadows of their own there (lights
 	   with Shadows off just light things up, like in Roblox).
+	 * DynamicShadows: Roblox draws the map's shadows itself (the later versions' look), and only
+	   characters cast stencil shadows - Roblox's shadow of a character is switched off on this
+	   screen while it has a stencil one.
 	 * Something looks wrong? Set ShowDiagnostics = true and screenshot the box it shows.
 
 	 * Round-based games: maps kept in ReplicatedStorage / Lighting are prepared ahead of time, and
@@ -41,11 +47,24 @@
 	   IndoorAmbient), and baked shadows (Bake / ExportObj, UseBakedShadows - see the README).
 
 	 Other scripts can use _G.StencilShadows:  SetEnabled(bool), Toggle(), IsEnabled(),
-	 Rebuild(), GetStats(), Bake(parent), ExportObj(), Destroy().
+	 Rebuild(), GetStats(), Bake(parent), ExportObj(), Destroy(). Settings can also be given
+	 before it starts: _G.StencilShadowsConfig = {Edition = 2013, DynamicShadows = true}.
 	============================================================================================
 ]]
 
 local CONFIG = {
+	-- Which Roblox ------------------------------------------------------------------------------
+	Edition = 2008,                       -- 2008: the classic look (2008 to early 2013): only the
+	                                      --       sun and moon matter, lamps are shadowed too
+	                                      -- 2013: lamps (PointLights, SpotLights, SurfaceLights)
+	                                      --       light up the shadows where they shine and cast
+	                                      --       their own there, as in 2013
+	DynamicShadows = false,               -- true: Roblox's own (dynamic) shadows for the map and
+	                                      -- everything in it, like the later versions; players
+	                                      -- keep their stencil shadows (Roblox's shadow of them
+	                                      -- is switched off on your screen). Works with either
+	                                      -- Edition
+
 	-- Controls ----------------------------------------------------------------------------------
 	ToggleKey = Enum.KeyCode.Nine,        -- switches between Roblox shadows and stencil shadows
 	StartEnabled = true,
@@ -77,15 +96,12 @@ local CONFIG = {
 	                                      -- PixelSize studs wide, like a low-resolution shadow map
 	PixelSize = 1,
 
-	-- Lamps (the 2013 edition turns this on) -----------------------------------------------------
-	DynamicLights = false,                -- PointLights, SpotLights and SurfaceLights light up the
-	                                      -- sun's shadows where they shine and cast stencil shadows
-	                                      -- of their own there (in 2013 both were in the game)
+	-- Lamps (Edition = 2013 lights up the shadows with them) ------------------------------------
 	LightPoolSize = 0.6,                  -- how much of a lamp's Range takes the shadow away fully
 	LightFade = true,                     -- a lighter ring around each pool of light (faded edges)
 	LampBrightness = 1,                   -- every lamp's Brightness times this. 0: Roblox's own lamp
 	                                      -- light is off and only the stencil system lights things
-	                                      -- up (with DynamicLights the pools of light stay)
+	                                      -- up (in the 2013 edition the pools of light stay)
 	LampRange = 1,                        -- every lamp's Range times this
 	LampColor = false,                    -- a Color3 for every lamp (false = their own colors)
 	MaxLampRange = 60,                    -- LampRange never takes a lamp past this (Roblox's own limit)
@@ -179,6 +195,7 @@ local CONFIG = {
 
 	-- Roblox's own shadows ----------------------------------------------------------------------
 	DisableRobloxShadows = true,          -- Lighting.GlobalShadows is off while this is enabled
+	                                      -- (not with DynamicShadows: Roblox draws the map's then)
 
 	-- Troubleshooting ---------------------------------------------------------------------------
 	ShowDiagnostics = false,              -- a small box in the corner says what the script sees
@@ -217,6 +234,36 @@ local CONFIG = {
 	ExportBothSides = true,               -- ExportObj writes each triangle facing both ways
 }
 
+-- Settings given before it starts, for a copy loaded from a link that can't be edited:
+-- _G.StencilShadowsConfig = {Edition = 2013, DynamicShadows = true} (or in getgenv()).
+do
+	local envs = {_G}
+	if typeof(getgenv) == "function" then
+		local ok, env = pcall(getgenv)
+		if ok and type(env) == "table" and env ~= _G then
+			envs[2] = env
+		end
+	end
+	for _, env in ipairs(envs) do
+		local given = rawget(env, "StencilShadowsConfig")
+		if type(given) == "table" then
+			for k, v in pairs(given) do
+				if CONFIG[k] ~= nil or k == "DynamicLights" then
+					CONFIG[k] = v
+				end
+			end
+		end
+	end
+end
+
+-- The 2013 edition: lamps light up the shadows (DynamicLights). With DynamicShadows Roblox lights
+-- and shades avatars itself, and a bake (the map's stencil shadows) isn't wanted.
+CONFIG.DynamicLights = CONFIG.DynamicLights == true or tostring(CONFIG.Edition) == "2013"
+if CONFIG.DynamicShadows then
+	CONFIG.ShadowsOnAvatars = false
+	CONFIG.UseBakedShadows = false
+end
+
 ----------------------------------------------------------------------------------------------------
 -- Services, shortcuts, constants
 ----------------------------------------------------------------------------------------------------
@@ -240,7 +287,8 @@ local tsort, tcreate = table.sort, table.create
 local CONTAINER_NAME = "__StencilShadows"
 local TINT_CONTAINER_NAME = "__StencilShadowsTinted"
 local NAMES = {probe = "__StencilShadowsProbe", silhouettes = "__StencilShadowsSilhouettes",
-	lampRing = "__StencilShadowsLampRing", round = "__StencilShadowsRound", silhouetteGui = "StencilSilhouette"}
+	lampRing = "__StencilShadowsLampRing", round = "__StencilShadowsRound", silhouetteGui = "StencilSilhouette",
+	castAttr = "StencilShadowsCastShadow"}
 local SAVED_SHADOWS_ATTR = "StencilShadowsSavedGlobalShadows"
 
 local CONTACT = 0.01       -- studs; caster points this close to a surface count as touching it
@@ -328,10 +376,89 @@ local markDirty, markDependentsDirty, addToChunk, removeFromChunk, queueUpstream
 local convexHull, clipLine, clipByLines, polyArea, reversePoly, edgeLines, setLine
 local updateLight, supportPoints, waitForMesh, getGeom, getWorldFaces
 local Ambient = {}             -- localized ambient light (see its section)
+local CharShadow = {active = false} -- DynamicShadows: Roblox's own shadow of characters (see below)
 local resetOut, emitFace, emitPlain, emitWorld, emitCore, lightOverlap, castOnFace, drapeOnTerrain, grownFace
 local queryBox, dropRecord, buildStaticCaster, buildDynamicCaster, buildReceiverRecord, safeCall
 local register, unregister, processChanges, processRemovals, processAdds, processCharacterChanges
 local processMeshReady, processProbeReady, processUpstream, pollPhysics, refreshCharacters, step, lateStep
+
+-- DynamicShadows: Roblox draws the map's shadows, characters keep their stencil ones. Roblox's own
+-- shadow of a character that has a stencil shadow is switched off (on this screen only: CastShadow
+-- set here), and put back when it has none (too far, too many) or the stencil shadows are switched
+-- off. Each part's own value is kept (also in an attribute, for a copy of the script that's stopped
+-- without cleaning up), and that is what the script itself goes by.
+do
+	local own = setmetatable({}, {__mode = "k"}) -- part -> its own CastShadow, while switched off
+
+	function CharShadow.original(part)
+		local v = own[part]
+		if v ~= nil then
+			return v
+		end
+		local ok, attr = pcall(part.GetAttribute, part, NAMES.castAttr)
+		if ok and type(attr) == "boolean" then
+			return attr
+		end
+		return part.CastShadow
+	end
+
+	function CharShadow.hide(part)
+		pcall(function()
+			if own[part] == nil then
+				local v = CharShadow.original(part)
+				own[part] = v
+				part:SetAttribute(NAMES.castAttr, v)
+			elseif part.CastShadow then
+				-- (the game switched it back on: that's its own value now)
+				own[part] = true
+				part:SetAttribute(NAMES.castAttr, true)
+			end
+			if part.CastShadow then
+				part.CastShadow = false
+			end
+		end)
+	end
+
+	function CharShadow.show(part)
+		local v = own[part]
+		if v ~= nil then
+			own[part] = nil
+			pcall(function()
+				part.CastShadow = v
+				part:SetAttribute(NAMES.castAttr, nil)
+			end)
+		end
+	end
+
+	-- A character's Roblox shadow off (on = true: it has a stencil shadow) or back on.
+	function CharShadow.set(info, on)
+		on = on and CharShadow.active
+		local n = #info.members
+		if on == (info.engineOff or false) and (not on or n == info.engineN) then
+			return
+		end
+		info.engineOff, info.engineN = on, n
+		for _, st in ipairs(info.members) do
+			if on then
+				CharShadow.hide(st.part)
+			else
+				CharShadow.show(st.part)
+			end
+		end
+	end
+
+	function CharShadow.setActive(on)
+		CharShadow.active = on and CONFIG.DynamicShadows
+		if not CharShadow.active then
+			for part in pairs(own) do
+				CharShadow.show(part)
+			end
+			for _, info in pairs(characters) do
+				info.engineOff = false
+			end
+		end
+	end
+end
 
 ----------------------------------------------------------------------------------------------------
 -- Little helpers
@@ -5547,9 +5674,13 @@ do
 		end
 	end
 
-	-- A still part: shadows onto still parts and terrain, plus its own dark sides.
+	-- A still part: shadows onto still parts and terrain, plus its own dark sides. (DynamicShadows:
+	-- Roblox draws those - the part only stands in the way of players' shadows, see unstack.)
 	function buildStaticCaster(state, lod)
-		local shape, pending = getShape(state, lod)
+		local shape, pending = nil, false
+		if not CONFIG.DynamicShadows then
+			shape, pending = getShape(state, lod)
+		end
 		if pending then
 			return false
 		end
@@ -5709,7 +5840,9 @@ do
 											castOnFace(g, wf)
 										end
 									end
-									if DIRECT and Out.nPoly >= from then
+									-- (DynamicShadows: whatever style, a shadow isn't drawn inside
+									-- the map's, which Roblox draws underneath)
+									if (DIRECT or CONFIG.DynamicShadows) and Out.nPoly >= from then
 										unstack(wf, from, r, ALWAYS_FIRST, lod, nil)
 									end
 								end
@@ -5806,7 +5939,8 @@ do
 				local casters, geoms = {}, {}
 				for i = 1, #parts do
 					local c = states[parts[i]]
-					if c and c.isCaster and not c.dead then
+					-- (DynamicShadows: only characters' shadows are stencil, Roblox draws the rest)
+					if c and c.isCaster and not c.dead and (c.character or not CONFIG.DynamicShadows) then
 						local cshape = getShape(c, lod)
 						if cshape then
 							local g = getGeom(c, cshape, lod)
@@ -7577,6 +7711,7 @@ do
 		if model then
 			state.character = model
 			state.accessory = parent:IsA("Accoutrement")
+			state.castShadow = CharShadow.original(part) -- (not what DynamicShadows set)
 		end
 		evaluate(state)
 		states[part] = state
@@ -7634,6 +7769,9 @@ do
 		dynamicStates[state] = nil
 		markDependentsDirty(state)
 		BodyShade.drop(state)
+		if state.character then
+			CharShadow.show(state.part) -- (Roblox's shadow back on, wherever it goes now)
+		end
 		local info = state.charInfo
 		if info then
 			local members = info.members
@@ -8128,9 +8266,18 @@ do
 					st.lastSize, st.lastT, st.lastLook = size, t, look
 					st.shapeVersion += 1
 					st.geom = nil
-					st.castShadow = part.CastShadow
+					st.castShadow = CharShadow.original(part)
 					evaluate(st)
 					info.dirty = true
+				end
+				if info.engineOff and part.CastShadow then
+					-- (DynamicShadows: the game switched its Roblox shadow back on)
+					CharShadow.hide(part)
+					if st.castShadow ~= true then
+						st.castShadow = true
+						evaluate(st)
+						info.dirty = true
+					end
 				end
 			end
 		end
@@ -8417,8 +8564,9 @@ do
 			Diagnostics.highlights = ok and n or -1
 		end
 		local lines = {}
-		lines[1] = string.format("Stencil shadows | %s style | drawn with %s%s", CONFIG.RenderStyle,
-			Render.meshOk and "EditableMesh" or "parts", CONFIG.DynamicLights and " | lamps on" or "")
+		lines[1] = string.format("Stencil shadows %s | %s style | drawn with %s%s", CONFIG.DynamicLights and "2013" or "2008",
+			CONFIG.RenderStyle, Render.meshOk and "EditableMesh" or "parts",
+			CONFIG.DynamicShadows and " | map: Roblox's shadows" or "")
 		if Light.gameOff then
 			lines[2] = "sun: off - this game has its shadows switched off (FollowGameShadows)"
 		elseif not Light.valid then
@@ -9039,7 +9187,8 @@ do
 				info.silPlane = silFloor and info.silPlaneT or nil
 				moved = true
 			end
-			if CONFIG.CharacterShadows and casting < CONFIG.MaxCharacters and info.dist <= CONFIG.DynamicDistance then
+			local casts = CONFIG.CharacterShadows and casting < CONFIG.MaxCharacters and info.dist <= CONFIG.DynamicDistance
+			if casts then
 				casting += 1
 				local rec = info.casterRec
 				if inBudget and (moved or info.retry or not rec or rec.lightVersion ~= Light.version or rec.lod ~= lod) then
@@ -9048,6 +9197,10 @@ do
 			elseif info.casterRec then
 				dropRecord(info.casterRec)
 				info.casterRec = nil
+			end
+			-- (DynamicShadows: Roblox's shadow of it is off while it has a stencil one)
+			if CharShadow.active or info.engineOff then
+				CharShadow.set(info, casts and Light.valid)
 			end
 			-- (the shadows landing on players wait until the map's own are built - they cost more
 			-- than the rest of a walking player put together; meanwhile a part in a shadow is
@@ -9125,7 +9278,8 @@ do
 			local grp = MOVE_LIST[i]
 			local d = grp.sortDist
 			local lod = d < CONFIG.NearDetail and 1 or (d < CONFIG.MidDetail and 2 or 3)
-			if moving < CONFIG.MaxMovingShadows and d <= CONFIG.DynamicDistance then
+			-- (DynamicShadows: Roblox draws moving things' shadows too)
+			if moving < CONFIG.MaxMovingShadows and d <= CONFIG.DynamicDistance and not CONFIG.DynamicShadows then
 				moving += 1
 				local rec = grp.casterRec
 				local changed = grp.sig ~= grp.builtSig or grp.ids ~= grp.builtIds or grp.retry
@@ -9227,8 +9381,16 @@ do
 		-- it moved a lot); during the first load, until it's complete
 		Light.busy = (firstLoad or not staticPassDone)
 			and (firstLoad and CONFIG.LoadingLightAngle or CONFIG.RebuildLightAngle)
-		-- Roblox's own shadows stay off (a game script may keep switching them on)
-		if started and enabled and CONFIG.DisableRobloxShadows and now - (lastShadowCheck or 0) > 1 then
+		-- Roblox's own shadows stay off (a game script may keep switching them on); with
+		-- DynamicShadows they stay on in a game without them once you chose to have shadows anyway
+		if started and enabled and CONFIG.DynamicShadows and not CONFIG.FollowGameShadows
+			and not Lighting.GlobalShadows and now - (lastShadowCheck or 0) > 1 then
+			lastShadowCheck = now
+			pcall(function()
+				Lighting.GlobalShadows = true
+			end)
+		elseif started and enabled and CONFIG.DisableRobloxShadows and not CONFIG.DynamicShadows
+			and now - (lastShadowCheck or 0) > 1 then
 			lastShadowCheck = now
 			if Lighting.GlobalShadows then
 				-- (the game wants shadows after all: so do we)
@@ -9375,6 +9537,15 @@ local function quietLight(light)
 end
 
 local function applyRobloxShadows(customOn)
+	if CONFIG.DynamicShadows then
+		-- Roblox's shadows stay (switched on if the game has none and you chose to have shadows
+		-- anyway); only characters' are switched off, while they have stencil ones
+		CharShadow.setActive(customOn)
+		pcall(function()
+			Lighting.GlobalShadows = savedGlobalShadows or (customOn and not CONFIG.FollowGameShadows)
+		end)
+		return
+	end
 	if not CONFIG.DisableRobloxShadows then
 		return
 	end
@@ -9447,7 +9618,8 @@ local function shutdown()
 	pcall(Diagnostics.destroy)
 	pcall(Lamps.restyleAll, false)
 	pcall(Ambient.restore)
-	if CONFIG.DisableRobloxShadows then
+	pcall(CharShadow.setActive, false)
+	if CONFIG.DisableRobloxShadows or CONFIG.DynamicShadows then
 		pcall(function()
 			Lighting.GlobalShadows = savedGlobalShadows
 		end)
@@ -9847,6 +10019,16 @@ connect(UserInputService.InputBegan, function(input, processed)
 	end
 end)
 connect(Lighting:GetPropertyChangedSignal("GlobalShadows"), function()
+	if alive and CONFIG.DynamicShadows then
+		-- (Roblox's shadows are left to the game: its setting, followed as it changes)
+		if CONFIG.FollowGameShadows then
+			savedGlobalShadows = Lighting.GlobalShadows
+			pcall(function()
+				Lighting:SetAttribute(SAVED_SHADOWS_ATTR, savedGlobalShadows)
+			end)
+		end
+		return
+	end
 	-- something else switched Roblox shadows back on: remember that, keep them off while enabled
 	if alive and enabled and started and CONFIG.DisableRobloxShadows and Lighting.GlobalShadows then
 		savedGlobalShadows = true
