@@ -331,7 +331,7 @@ local Ambient = {}             -- localized ambient light (see its section)
 local resetOut, emitFace, emitPlain, emitWorld, emitCore, lightOverlap, castOnFace, drapeOnTerrain, grownFace
 local queryBox, dropRecord, buildStaticCaster, buildDynamicCaster, buildReceiverRecord, safeCall
 local register, unregister, processChanges, processRemovals, processAdds, processCharacterChanges
-local processMeshReady, processProbeReady, processUpstream, pollPhysics, refreshCharacters, step
+local processMeshReady, processProbeReady, processUpstream, pollPhysics, refreshCharacters, step, lateStep
 
 ----------------------------------------------------------------------------------------------------
 -- Little helpers
@@ -8945,21 +8945,29 @@ do
 		return moved
 	end
 
-	-- Is this character standing still (its root hasn't moved for a moment)?
+	-- Is this character standing still (its root, and its body, haven't moved for a moment)? (The
+	-- body too: a physics script can move it on its root joint - tipping it over on a landing,
+	-- sinking it into the ground - while the root stays put.)
 	local function standingStill(info, now)
 		local root = characterRoot(info)
 		if not root then
 			return false
 		end
-		local pos = root.Position
-		local last, lastAt = info.stillPos, info.stillAt
-		info.stillPos, info.stillAt = pos, now
-		if not last or not lastAt then
+		local body = info.bodyPart
+		if body == nil or body.Parent ~= info.model then
+			body = info.model:FindFirstChild("UpperTorso") or info.model:FindFirstChild("Torso")
+			body = (body and body:IsA("BasePart")) and body or root
+			info.bodyPart = body
+		end
+		local pos, bpos = root.Position, body.Position
+		local last, lastBody, lastAt = info.stillPos, info.stillBody, info.stillAt
+		info.stillPos, info.stillBody, info.stillAt = pos, bpos, now
+		if not last or not lastBody or not lastAt then
 			info.stillSince = nil
 			return false
 		end
 		local dt = now - lastAt
-		local speed = dt > 1e-4 and (pos - last).Magnitude / dt or 0
+		local speed = dt > 1e-4 and max((pos - last).Magnitude, (bpos - lastBody).Magnitude) / dt or 0
 		if speed > 0.6 then
 			info.stillSince = nil
 			return false
@@ -9151,6 +9159,40 @@ do
 
 	-- One frame of work. budgetMs / warm are used by the start-up pause, which runs this over and
 	-- over with a big budget. Returns true when everything in range has been built.
+	-- Your own character once more, just before the frame is drawn: a script that moves your body
+	-- while the frame is being drawn (a physics script tipping it over on a landing, dipping or
+	-- sinking it into the ground, moving you along a truss) has your shadow follow in that same
+	-- frame, not the next. Only when something did move it since the frame's main pass.
+	function lateStep()
+		if not (alive and enabled and started and Light.valid) or LocalPlayer == nil then
+			return
+		end
+		local model = LocalPlayer.Character
+		local info = model and characters[model]
+		if not info or info.parked or not info.casterRec or not characterMoved(info) then
+			return
+		end
+		local lod = (info.dist or 0) < CONFIG.NearDetail and 1 or 2
+		if info.silFloor then
+			local silFloor = safeCall(Silhouette.update, info, characterRoot(info))
+			if silFloor ~= info.silFloor then
+				info.silFloor = silFloor
+				info.silPlane = silFloor and info.silPlaneT or nil
+			end
+		end
+		safeCall(buildDynamicCaster, info, info.members, lod)
+		if info.recvRec then
+			safeCall(buildReceiverRecord, info, info.members, lod)
+			if info.recvRec then
+				info.recvRec.builtAt = clock()
+			end
+		end
+		if CONFIG.ShadowsOnAvatars and CONFIG.CharacterShadows then
+			safeCall(BodyShade.update, info)
+		end
+		Render.flush(clock())
+	end
+
 	function step(dt, budgetMs, warm)
 		frameId += 1
 		local now = clock()
@@ -9393,6 +9435,11 @@ local function shutdown()
 				st.conn:Disconnect()
 			end)
 		end
+	end
+	if NAMES.late then
+		pcall(function()
+			RunService:UnbindFromRenderStep(NAMES.late)
+		end)
 	end
 	pcall(Silhouette.destroyAll)
 	pcall(Render.baked.restore) -- (before the live layers go: a bake's pieces may be in them)
@@ -9839,4 +9886,11 @@ _G.StencilShadows = API
 _G.__StencilShadowsCleanup = shutdown
 
 task.spawn(mainLoop)
+-- (the late pass: last of everything that runs before the frame is drawn - see lateStep)
+NAMES.late = "StencilShadowsLate" .. tostring(math.random(1, 1000000000))
+pcall(function()
+	RunService:BindToRenderStep(NAMES.late, Enum.RenderPriority.Last.Value, function()
+		safeCall(lateStep)
+	end)
+end)
 startPreload()
