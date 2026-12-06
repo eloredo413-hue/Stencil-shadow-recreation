@@ -8088,8 +8088,12 @@ do
 	local function partLook(part)
 		local look = part.ClassName
 		if part:IsA("MeshPart") then
+			-- (both: an executor's script may set either one)
 			local content = part.MeshContent
-			look = (content and content.Uri) or part.MeshId or ""
+			local okId, id = pcall(function()
+				return part.MeshId
+			end)
+			look = tostring(content and content.Uri) .. "|" .. tostring(okId and id)
 		elseif part:IsA("Part") then
 			look = part.Shape.Name
 		end
