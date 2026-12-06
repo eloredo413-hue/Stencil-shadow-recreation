@@ -2235,7 +2235,14 @@ do
 		local info = state.charInfo
 		local packages = (bodyPart and info) and info.packages or nil
 		local fromPackage = nil
-		if type(packages) == "table" then
+		-- (a limb whose mesh a script has since swapped - to make the avatar blocky, say - is no
+		-- longer what the player's avatar says it is)
+		local first = state.firstUri
+		if first == nil then
+			first = uri or ""
+			state.firstUri = first
+		end
+		if type(packages) == "table" and (uri or "") == first then
 			fromPackage = packages[field] == true
 		end
 		local function blockyPart()
@@ -6837,8 +6844,9 @@ do
 				end
 			end
 			if mode then
-				if copy ~= nil and st.copyKind ~= kind then
-					-- (its shape turned out different: a box after all, or a mesh)
+				if copy ~= nil and (st.copyKind ~= kind or st.copyVersion ~= st.shapeVersion) then
+					-- (its shape turned out different - a box after all, or a mesh - or changed: a
+					-- script swapped its mesh)
 					if copy then
 						pcall(copy.Destroy, copy)
 					end
@@ -6850,7 +6858,7 @@ do
 					else
 						copy = makeCopy(st) or false
 					end
-					st.shadeCopy, st.copyKind = copy, kind
+					st.shadeCopy, st.copyKind, st.copyVersion = copy, kind, st.shapeVersion
 				end
 				if copy then
 					local part = st.part
@@ -7272,9 +7280,17 @@ do
 		for _, st in ipairs(info.members) do
 			local c = clones[st]
 			if st.isCaster and not st.dead and (st.ltmLevel or 0) < 2 then
+				if c ~= nil and st.silVersion ~= st.shapeVersion then
+					-- (its shape changed - a script swapped its mesh, say: a fresh copy)
+					if c then
+						pcall(c.Destroy, c)
+					end
+					c = nil
+				end
 				if c == nil then
 					c = copyOf(st) or false
 					clones[st] = c
+					st.silVersion = st.shapeVersion
 				end
 				if c then
 					local part = st.part
@@ -8068,6 +8084,27 @@ do
 		return meshes, covered, sig, packages
 	end
 
+	-- What a player's part gets its shape from besides its size: a MeshPart's mesh, a Part's shape,
+	-- its mesh object and that mesh's settings. (A script that makes avatars blocky swaps or edits
+	-- these; players' parts aren't watched for changes like the map's, so they're compared here.)
+	local function partLook(part)
+		local look = part.ClassName
+		if part:IsA("MeshPart") then
+			local content = part.MeshContent
+			look = (content and content.Uri) or part.MeshId or ""
+		elseif part:IsA("Part") then
+			look = part.Shape.Name
+		end
+		local mesh = part:FindFirstChildWhichIsA("DataModelMesh")
+		if mesh then
+			look = look .. "|" .. mesh.ClassName .. tostring(mesh.Scale) .. tostring(mesh.Offset)
+			if mesh:IsA("SpecialMesh") then
+				look = look .. mesh.MeshType.Name .. mesh.MeshId
+			end
+		end
+		return look
+	end
+
 	function refreshCharacters()
 		for model, info in pairs(characters) do
 			info.isLocal = LocalPlayer ~= nil and LocalPlayer.Character == model
@@ -8081,8 +8118,12 @@ do
 				local part = st.part
 				st.covered = covered ~= nil and covered[part.Name] == true
 				local size, t = part.Size, part.Transparency
-				if bodyChanged or size ~= st.lastSize or t ~= st.lastT then
-					st.lastSize, st.lastT = size, t
+				local okLook, look = pcall(partLook, part)
+				if not okLook then
+					look = st.lastLook
+				end
+				if bodyChanged or size ~= st.lastSize or t ~= st.lastT or look ~= st.lastLook then
+					st.lastSize, st.lastT, st.lastLook = size, t, look
 					st.shapeVersion += 1
 					st.geom = nil
 					st.castShadow = part.CastShadow

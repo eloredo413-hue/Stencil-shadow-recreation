@@ -69,6 +69,13 @@ anywhere.
     couldn't be read) gets a rounded stand-in instead, so a package never looks blocky. (The
     HumanoidDescription isn't used: its body part ids aren't sent to players' computers, so there
     they always read 0.)
+  - **Avatars changed by another script.** A script that turns avatars blocky (or changes them any
+    other way) is followed: twice a second each player's parts are checked for a new mesh, a mesh
+    cleared or swapped, a mesh object's type, scale or offset edited, a part's shape changed, parts
+    swapped for others, CharacterMeshes and accessories taken off. The shadow, the dark-side copies
+    and the floor silhouette's copies are then made afresh. A limb whose mesh was swapped after it
+    arrived is judged by its new mesh alone; the player's avatar saying it's a package no longer
+    counts, so a package made blocky casts a blocky shadow.
 - **Players have dark sides, and shadows land on them too.** Every visible part of an avatar gets
   its dark side from a copy of itself, about one part each, that just follows it. (In-game, the
   flat dark pieces drawn on avatars before didn't show at all, so the head and body looked
@@ -480,7 +487,7 @@ What that means inside a building:
 The script was run unmodified in a simulated Roblox runtime: a Luau interpreter plus mocked engine
 APIs whose property and method checks follow Roblox's API dump.
 
-The 106 scenarios compare the shadow triangles it draws against independently computed projections.
+The 107 scenarios compare the shadow triangles it draws against independently computed projections.
 They cover:
 
 - Every shape, clipping, parts sunk into the floor, shadows falling 450 studs.
