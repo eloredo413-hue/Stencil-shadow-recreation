@@ -8958,8 +8958,8 @@ do
 			local info = CHAR_LIST[i]
 			local lod = info.dist < CONFIG.NearDetail and 1 or 2
 			-- (you and the nearest other player are redrawn every frame, so their shadows never
-			-- trail behind them; the rest when there's time. While the map loads, only you: other
-			-- players walking around mustn't hold it up)
+			-- trail behind them; the rest when there's time. While the map's shadows are being
+			-- built, only you: other players walking around mustn't hold it up)
 			local inBudget = i <= (loading and 1 or 2) or clock() < deadline
 			-- a character standing perfectly still keeps its shadows (animated ones always move)
 			local moved = characterMoved(info)
@@ -8996,9 +8996,9 @@ do
 				dropRecord(info.casterRec)
 				info.casterRec = nil
 			end
-			-- (the shadows landing on players wait until the map has loaded - they cost more than
-			-- the rest of a walking player put together; meanwhile a part in a shadow is darkened
-			-- whole, as for a player further away)
+			-- (the shadows landing on players wait until the map's own are built - they cost more
+			-- than the rest of a walking player put together; meanwhile a part in a shadow is
+			-- darkened whole, as for a player further away)
 			local recvOk = not loading and receiving < CONFIG.MaxCharacterReceivers
 				and info.dist <= CONFIG.ReceiverDistance
 			if recvOk then
@@ -9233,7 +9233,8 @@ do
 			refreshChunks(camPos)
 		end
 		local gridReady = LightGrid.prepare(deadline)
-		processDynamic(camPos, now, deadline, firstLoad)
+		-- (while the map's own shadows are first being built - once a load - players come second)
+		processDynamic(camPos, now, deadline, firstLoad and stats.mapBuiltFor ~= stats.loadStart)
 		Render.updateCores(camPos)
 		local staticDone = false
 		if initialScanDone and gridReady then
@@ -9244,6 +9245,9 @@ do
 			staticDone = processStatic(mapDeadline)
 		end
 		staticPassDone = staticDone
+		if staticDone then
+			stats.mapBuiltFor = stats.loadStart
+		end
 		Render.flush(now)
 		stats.frameMs = (clock() - now) * 1000
 		return staticDone and urgentQ.head > urgentQ.tail and upstreamQ.head > upstreamQ.tail

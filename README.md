@@ -172,9 +172,10 @@ anywhere.
     redrawn every frame they move. On a phone with a detailed avatar (a jacket, hair, glasses) that
     took the whole frame, so the counter stood still for as long as you walked. Now the map always
     gets a share of each frame (60% of the budget while loading, 30% after) however long the players
-    took. While the map loads, only your own shadow is redrawn every frame (other players' when
-    there's time), and the shadows that land *on* players come once it's done; until then a part of
-    a player standing in a shadow is darkened whole, as for players further away.
+    took. While the map's shadows are first being built, only your own shadow is redrawn every frame
+    (other players' when there's time), and the shadows that land *on* players come once the map's
+    are built; until then a part of a player standing in a shadow is darkened whole, as for players
+    further away.
   - **Fewer pieces where nobody looks.** The faces of a block that lie flat against another block
     (the ends of walls that meet, the top of a block under another) get no shadows drawn on them.
     Overlapping shadows are cut against bigger parts' shadows first, so a big wall's shadow stays
@@ -479,7 +480,7 @@ What that means inside a building:
 The script was run unmodified in a simulated Roblox runtime: a Luau interpreter plus mocked engine
 APIs whose property and method checks follow Roblox's API dump.
 
-The 104 scenarios compare the shadow triangles it draws against independently computed projections.
+The 106 scenarios compare the shadow triangles it draws against independently computed projections.
 They cover:
 
 - Every shape, clipping, parts sunk into the floor, shadows falling 450 studs.
