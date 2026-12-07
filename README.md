@@ -19,11 +19,21 @@ settings at the top of it choose the look:
 ## Setup
 
 1. In Studio, add a **LocalScript** to `StarterPlayer > StarterPlayerScripts` and paste the script
-   in. Pick `Edition` and `DynamicShadows` at the top of `CONFIG`.
+   in. Pick `Edition`, `DynamicShadows` and `RenderStyle` (`"Direct"` or `"Highlight"`) at the
+   top of `CONFIG`.
 2. Recommended: open **Game Settings > Security** and turn on **Allow Mesh / Image APIs**. Roblox
    blocks EditableMesh in published games unless this is on. Without it, the script draws the same
    shadows with thin parts instead, which works but costs more, so its default range is shorter.
 3. Play. Press **9** to switch between Roblox's shadows and the stencil shadows.
+
+A copy loaded from a link can't be edited, so its settings go in a line before it:
+
+```lua
+_G.StencilShadowsConfig = {Edition = 2013, DynamicShadows = true, RenderStyle = "Highlight"}
+loadstring(game:HttpGet("https://raw.githubusercontent.com/eloredo413-hue/Stencil-shadow-recreation/ccr-ad2ac501-ls173o/src/StencilShadows.client.luau"))()
+```
+
+Any setting from `CONFIG` can go in that table; the ones left out keep their defaults.
 
 The script switches itself off when its LocalScript is destroyed, but only where that's the game's
 own copy (in PlayerScripts or ReplicatedFirst). A copy run by an executor, or one in the character
@@ -306,6 +316,8 @@ silhouette while standing still. It works with both editions.
 - **A game with its shadows off** gets the same notice as always. Yes switches Roblox's shadows on
   for the map too; the game's setting comes back when the script stops. If the game switches its
   shadows off later, the stencil shadows go too.
+- **Both styles work.** `"Direct"` draws players' shadows as see-through pieces with smooth edges;
+  `"Highlight"` merges them with one Highlight. Either way the map's shadows are Roblox's.
 - Baked shadows aren't used.
 
 ## Settings
@@ -529,7 +541,7 @@ What that means inside a building:
 The script was run unmodified in a simulated Roblox runtime: a Luau interpreter plus mocked engine
 APIs whose property and method checks follow Roblox's API dump.
 
-The 113 scenarios compare the shadow triangles it draws against independently computed projections.
+The 115 scenarios compare the shadow triangles it draws against independently computed projections.
 They cover:
 
 - Every shape, clipping, parts sunk into the floor, shadows falling 450 studs.
@@ -573,7 +585,8 @@ They cover:
   parts and lamps, and only characters casting stencil shadows. Roblox's shadow of them is switched
   off, then put back out of range, with key 9 and on Destroy. A part's own `CastShadow` is kept, a
   player's shadow isn't drawn inside the map's, and a game with its shadows off is handled. With
-  the 2013 edition, a lamp lights up a player's stencil shadow.
+  the 2013 edition, a lamp lights up a player's stencil shadow. Settings given through
+  `_G.StencilShadowsConfig` before it starts, including either style with dynamic shadows.
 - Loading a town of 800 parts without a single box query (the light-space grid).
 - A stud script's textures kept off the shadows, and an "all SmoothPlastic" script unable to change
   the shadows' material.
